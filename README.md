@@ -79,7 +79,7 @@ Keep one launcher open per repository. It uses native child IDs and acknowledgem
 The [setup guide](plugins/pr-factory/skills/pr-factory/references/setup.md) and [helper](plugins/pr-factory/skills/pr-factory/scripts/setup_ci.py) adapt CI/CD to the project. Setup uses PyYAML 6 for configuration analysis and Bash for script validation.
 
 1. **Audit.** A diagnostic request is read-only. Inspect workflows, recent jobs, preview deployments, test commands, branch rules, permissions, release gates and costs. Trace duplicate work across Draft events, branch pushes and merges.
-2. **Prepare.** An explicit setup request adds missing GitHub labels and prepares a dedicated worktree at the audited default SHA. Adapt existing CI where appropriate. Skip an empty PR when the project already meets the requirements.
+2. **Prepare.** An explicit setup request adds missing GitHub labels, proposes the one Claude Code permission rule the workers need in `.claude/settings.json` and prepares a dedicated worktree at the audited default SHA. Adapt existing CI where appropriate. Skip an empty PR when the project already meets the requirements.
 3. **Publish a Draft.** Verify the staged configuration, then push the reviewed tree to a dedicated branch. Include checks, estimated runs and costs, and unresolved settings. The original CI may still run on the first push and Draft.
 4. **Verify adoption.** Apply existing merge rules and recheck setup after merge. An open setup PR, a changed default SHA or missing standard CI files requires a fresh check before launch.
 

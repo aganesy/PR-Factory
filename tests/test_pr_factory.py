@@ -182,6 +182,10 @@ class GitHub:
             return dict(html_url=f"comment-{len(self.comments)}")
         elif action == "reviews":
             return []
+        elif action == "files":
+            ref = self.pulls[n]["head"]["ref"]
+            names = self.bare("diff", "--name-only", "main..." + ref).splitlines()
+            return [dict(filename=name) for name in names]
         elif action == "events":
             return [{"event": "ready_for_review", "id": i, "created_at": self.ready_at} for i in [12, 24]]
         else:

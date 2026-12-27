@@ -15,6 +15,8 @@ SUITES = ("static", "hourly", "full")
 EVENTS = {"pull_request", "pull_request_target", "push", "workflow_run", "merge_group",
           "create", "check_suite", "check_run", "pull_request_review", "issue_comment"}
 SETUP = "pr-factory/setup-"
+HOST = ".claude/settings.json"
+HELPER = ".claude/skills/pr-factory/scripts/pr.py"
 
 
 def require(ok, msg):
@@ -90,6 +92,30 @@ def inventory(git, tree, count, cwd=None):
                                                         scheduled=30 * 24, total=60 * count + 720))
 
 
+def permissions(git, tree, repo, cwd=None):
+    """Compare the committed Claude Code settings with the one rule workers need.
+
+    Only a helper installed in the project has a path that a shared rule can name.
+    The rule pins that script and this repository. Nothing here writes the file.
+    """
+    def read(path):
+        return git("show", tree + ":" + path, cwd=cwd) if git("ls-tree", tree, "--", path, cwd=cwd) else None
+    rule = f"Bash(python3 {HELPER} --repo {repo} *)"
+    if read(HELPER) is None:
+        return dict(file=HOST, missing=[], note="no project-installed helper; no shared rule applies")
+    try:
+        data = json.loads(read(HOST) or "{}")
+        rules = data.setdefault("permissions", {})
+        allow = rules.setdefault("allow", [])
+        require(isinstance(allow, list), "allow")
+    except (ValueError, AttributeError, TypeError):
+        return dict(file=HOST, missing=[rule], note="cannot parse the settings; inspect them")
+    if rule in allow:
+        return dict(file=HOST, missing=[])
+    allow.append(rule)
+    return dict(file=HOST, missing=[rule], proposed=data)
+
+
 def settings(f):
     def probe(path, select):
         try:
@@ -156,7 +182,7 @@ def prepare(git, base, folder, commands, existing):
     return dict(folder=str(folder), created=created, base=base)
 
 
-def staged(git, run, base, folder, count, existing):
+def staged(git, run, base, folder, count, existing, repo):
     require(folder.is_dir() and Path(git("rev-parse", "--show-toplevel", cwd=folder)).resolve() == folder
             and git("rev-parse", "HEAD", cwd=folder) == base, "setup checkout or base changed")
     git("diff", "--quiet", cwd=folder)
@@ -165,6 +191,14 @@ def staged(git, run, base, folder, count, existing):
     files = git("diff", "--cached", "--name-only", "--no-renames", "-z", cwd=folder).strip("\0").split("\0")
     require(files != [""], "no setup changes to publish")
     for name in files:
+        if name == HOST:
+            # Accept exactly the audited addition, never another host setting.
+            wanted = permissions(git, base, repo, folder).get("proposed")
+            present = git("ls-tree", tree, "--", name, cwd=folder)
+            require(wanted and present and json.loads(git("show", tree + ":" + name, cwd=folder)) == wanted,
+                    f"{name} may only add the missing rule from PF setup")
+            require(present.startswith("100644 "), "only regular files allowed")
+            continue
         require(re.fullmatch(r"\.github/(workflows/[^/]+\.ya?ml|pr-factory/[\w./-]+\.(sh|md))", name),
                 f"unexpected setup path: {name}")
         mode = git("ls-tree", tree, "--", name, cwd=folder)
@@ -236,10 +270,15 @@ def publish(f, git, base, folder, report, decision):
     return dict(pr=n, url=current["html_url"], draft=current["draft"], tree=tree)
 
 
-def pending(f):
-    return [p["html_url"] for p in f.pages("/pulls", state="open", base=f.base)
-            if p["head"]["ref"].startswith(SETUP) and
-            (p["head"]["repo"] or {}).get("full_name", "").lower() == f.repo.lower()]
+def pending(f, launch=False):
+    found = [p for p in f.pages("/pulls", state="open", base=f.base)
+             if p["head"]["ref"].startswith(SETUP) and
+             (p["head"]["repo"] or {}).get("full_name", "").lower() == f.repo.lower()]
+    # A setup PR that only adds the host rule does not change CI, so a launch need not wait for it.
+    if launch:
+        found = [p for p in found
+                 if [x["filename"] for x in f.pages(f"/pulls/{p['number']}/files")] != [HOST]]
+    return [p["html_url"] for p in found]
 
 
 def setup(f, a, git, run, labels):
@@ -250,7 +289,7 @@ def setup(f, a, git, run, labels):
     require(re.fullmatch("[a-f0-9]{40}", base), "invalid default SHA")
     folder = folder_for(git, base)
     if a.check or a.publish:
-        report = staged(git, run, base, folder, a.daily_prs, a.existing)
+        report = staged(git, run, base, folder, a.daily_prs, a.existing, f.repo)
         if a.check:
             return report
         require(not set(labels).difference(x["name"] for x in f.pages("/labels")),
@@ -265,4 +304,5 @@ def setup(f, a, git, run, labels):
     return dict(repo=f.repo, actor=f.me, base=f.base, sha=base, open_setup=pending(f),
                 authentication=f.authentication,
                 missing_labels=sorted(set(labels) - names), settings=settings(f),
+                permissions=permissions(git, base, f.repo),
                 **inventory(git, base, a.daily_prs))

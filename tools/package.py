@@ -18,7 +18,7 @@ SKILL_FILES = ("LICENSE", "SKILL.md", "references/operations.md", "references/wo
 PORTABLE = ("plugin.json", "LICENSE", "README.md", "assets/icon.png",
             *("skills/pr-factory/" + f for f in SKILL_FILES))
 COMMANDS = {
-    "setup": ("Audit CI costs and prepare a PR for repository setup", ""),
+    "setup": ("Audit CI costs and host permissions and prepare a PR for repository setup", ""),
     "start": ("Start up to five workers for continuous discovery, implementation and merging without asking", ""),
     "request": ("Refine a request and create small draft PRs without starting workers", "<change>"),
     "answer": ("Answer an outstanding draft PR question", "<number> <answer>"),

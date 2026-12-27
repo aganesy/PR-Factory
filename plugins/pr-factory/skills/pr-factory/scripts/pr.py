@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import subprocess
 import sys
 import time
@@ -846,7 +847,7 @@ class Factory:
                 result[n] = bool((rows.get(f"p{n}") or {}).get("merged"))
         return result
 
-    def next(self, s, step=0):
+    def next(self, s, step=0, refused=()):
         check(s in self.active, "slot is not active")
         check(step >= 0, "expected nonnegative round")
         prs = self.opens()
@@ -872,7 +873,8 @@ class Factory:
                     prs[i] = p
                     # Standard CI merges by itself where the variable allows it.
                     # Otherwise the owner merges once the checks have passed.
-                    if (p["state"] == "open" and not p["draft"] and not tags(p) & MERGE_HOLDS
+                    if (p["number"] not in refused and p["state"] == "open"
+                            and not p["draft"] and not tags(p) & MERGE_HOLDS
                             and (DISPATCH not in tags(p) or warning and warning["ci"] == "check merge")):
                         warning = self.mergeable(p)
                         if warning and warning["ci"] == "green":
@@ -1236,7 +1238,10 @@ def args():
         if name in ("next", "explore", "propose"):
             cmd.add_argument("slot", type=int, choices=SLOTS)
             cmd.add_argument("--round", type=int, default=0, help="discovery round for this worker", dest="step")
-            if name != "next":
+            if name == "next":
+                cmd.add_argument("--refused", action="append", type=int, default=[],
+                                 help="PR whose merge the host refused; select other work (repeatable)")
+            else:
                 cmd.add_argument("--sha", required=True, help="pinned default branch commit")
             continue
         cmd.add_argument("number", type=int)
@@ -1280,7 +1285,7 @@ def main(a):
         return setup_ci.setup(f, a, git, run, LABELS)
     if cmd == "start":
         import setup_ci
-        check(not setup_ci.pending(f), "finish the open setup PR before launching workers")
+        check(not setup_ci.pending(f, launch=True), "finish the open setup PR before launching workers")
         current = f.api("/commits/" + quote(f.base, safe=""))["sha"]
         check(a.checked_sha == current, "default branch changed; recheck setup before starting")
         if not a.existing:
@@ -1293,6 +1298,11 @@ def main(a):
         helper = SKILL_DIR / "scripts" / "pr.py"
         check(guide.is_file() and helper.is_file(), "missing installed worker resources")
         target = git("rev-parse", "--show-toplevel")
+        host = setup_ci.permissions(git, current, f.repo)
+        # A permission rule matches the command as typed, so name the path it uses.
+        shared = Path(target, setup_ci.HELPER)
+        command = (setup_ci.HELPER if shared.is_file() and shared.resolve() == helper.resolve()
+                   else shlex.quote(str(helper)))
         mode = "existing project CI" if a.existing else "standard CI with --dispatch"
         running = getattr(a, "running", ())
         bot_ids = sorted(set(getattr(a, "review_bot_id", ())))
@@ -1302,7 +1312,7 @@ def main(a):
                            "Use operator-only feedback. Never add review bot IDs.")
         vacant = [s for s in SLOTS if s not in running]
         return dict(repo=f.repo, actor=f.me, base=f.base, ci=mode, vacant=vacant,
-                    discovery_sha=current,
+                    discovery_sha=current, permissions=host,
                     prompts=[f"PR-Factory worker {s} for {f.repo}. Use slot {s} only. "
                              f"Acknowledge and begin read-only {discovery.focus(s, 0)[0]} discovery now "
                              f"with PF explore {s} --sha {current} --round 0. "
@@ -1311,7 +1321,8 @@ def main(a):
                              "wait for a decision. Take the recommended option and record it. Keep investigating across the repository even with "
                              "no requests. Never wait for a task or return just because the queue is empty. "
                              f"Work in {target!r}. Use {mode}. Read {str(guide)!r}. "
-                             f"Run the installed helper {str(helper)!r} from the target checkout. "
+                             f"Run PF as python3 {command} --repo {f.repo} from the target checkout, "
+                             "one command per call. "
                              f"{feedback_policy} Do not spawn children." for s in vacant],
                     in_progress=[summary(p) for p in f.opens() if WORK in tags(p)])
     if cmd == "status":
@@ -1330,7 +1341,7 @@ def main(a):
         p, warning = f.reconcile(f.get(a.number))
         return dict(pr=summary(p), attention=warning)
     if cmd == "next":
-        return f.next(a.slot, a.step)
+        return f.next(a.slot, a.step, a.refused)
     if cmd == "propose":
         return f.propose(a.slot, a.step, a.sha, json.load(sys.stdin))
     n = a.number
