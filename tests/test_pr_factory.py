@@ -190,7 +190,8 @@ class Repository(unittest.TestCase):
 
     def test_idempotent_setup_and_start(self):
         self.assertEqual([], self.f.setup()["created"])
-        out = pf.main(type("Args", (), {"cmd": "start", "repo": REPO}))
+        out = pf.main(type("Args", (), {"cmd": "start", "repo": REPO,
+                                        "checked_sha": git("rev-parse", "HEAD"), "existing": True}))
         self.assertEqual(5, len(set(out["prompts"])))
         self.assertFalse(out["in_progress"])
         for prompt in out["prompts"]:

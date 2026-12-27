@@ -1,6 +1,6 @@
 ---
 description: Start up to five PR-Factory workers
-argument-hint: OWNER/REPO <scope>
+argument-hint: <scope>
 disable-model-invocation: true
 ---
 

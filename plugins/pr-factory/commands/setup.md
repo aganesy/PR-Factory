@@ -1,6 +1,5 @@
 ---
-description: Prepare GitHub labels for PR-Factory
-argument-hint: OWNER/REPO
+description: Audit CI costs and prepare a PR for repository setup
 disable-model-invocation: true
 ---
 

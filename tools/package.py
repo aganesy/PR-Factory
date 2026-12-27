@@ -12,13 +12,14 @@ PLUGIN = ROOT / "plugins/pr-factory"
 SKILL = PLUGIN / "skills/pr-factory"
 MARKET = "aganesy"
 RELATIVE = "./plugins/pr-factory"
+TEMPLATES = tuple(f"assets/pr-factory-{name}.yml" for name in ("static", "hourly", "tests"))
 SKILL_FILES = ("LICENSE", "SKILL.md", "references/operations.md", "references/worker.md",
-               "scripts/pr.py", "scripts/route.py")
+               "scripts/pr.py", "scripts/route.py", "scripts/setup_ci.py", "references/setup.md", *TEMPLATES)
 PORTABLE = ("plugin.json", "LICENSE", "README.md", "assets/icon.png",
             *("skills/pr-factory/" + f for f in SKILL_FILES))
 COMMANDS = {
-    "setup": ("Prepare GitHub labels for PR-Factory", "OWNER/REPO"),
-    "start": ("Start up to five PR-Factory workers", "OWNER/REPO <scope>"),
+    "setup": ("Audit CI costs and prepare a PR for repository setup", ""),
+    "start": ("Start up to five PR-Factory workers", "<scope>"),
     "request": ("Refine a request and create small draft PRs without starting workers", "<change>"),
     "answer": ("Answer an outstanding draft PR question", "<number> <answer>"),
     "status": ("Show assignments and worker status", ""),
@@ -69,6 +70,8 @@ def generated():
     license_text = (ROOT / "LICENSE").read_bytes().replace(b"\r\n", b"\n")
     return {
         **{PLUGIN / f"commands/{op}.md": command(op, *info) for op, info in COMMANDS.items()},
+        **{SKILL / rel: (ROOT / "examples" / Path(rel).name).read_bytes().replace(b"\r\n", b"\n")
+           for rel in TEMPLATES},
         ROOT / ".claude-plugin/marketplace.json": encoded(claude),
         ROOT / ".agents/plugins/marketplace.json": encoded(codex),
         ROOT / "skills.sh.json": encoded({"$schema": "https://skills.sh/schemas/skills.sh.schema.json",

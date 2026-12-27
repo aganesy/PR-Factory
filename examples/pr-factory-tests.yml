@@ -1,8 +1,7 @@
 # Optional. A caller must require the full run before releasing that same revision.
-name: PR-Factory scheduled and release tests
+name: PR-Factory daily and release tests
 on:
   schedule:
-    - cron: '17 0-16,18-23 * * *'
     - cron: '17 17 * * *'
   workflow_call:
     inputs:
@@ -23,37 +22,15 @@ jobs:
     env:
       TARGET_SHA: ${{ inputs.sha || github.sha }}
     steps:
-      - name: Choose the scheduled suite or force the full release suite
-        id: suite
-        env:
-          EVENT: ${{ github.event_name }}
-          SCHEDULE: ${{ github.event.schedule }}
-          REQUESTED: ${{ inputs.sha }}
-        run: |
-          set -euo pipefail
-          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
-          suite=full
-          if [[ "$EVENT" == schedule && -z "$REQUESTED" && "$SCHEDULE" == "17 0-16,18-23 * * *" ]]; then
-            suite=hourly
-          fi
-          echo "suite=$suite" >> "$GITHUB_OUTPUT"
+      - name: Require an immutable commit
+        run: '[[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.TARGET_SHA }}
           persist-credentials: false
-      - name: Test the pinned commit
-        env:
-          SUITE: ${{ steps.suite.outputs.suite }}
-          HOURLY: ${{ vars.PR_FACTORY_HOURLY }}
-          FULL: ${{ vars.PR_FACTORY_FULL }}
+      - name: Run the complete suite
         run: |
           set -euo pipefail
-          [[ "$(git rev-parse HEAD)" == "$TARGET_SHA" ]]
-          if [[ "$SUITE" == full ]]; then
-            command=${FULL:?Set PR_FACTORY_FULL for the complete suite}
-          else
-            command=${HOURLY:?Set PR_FACTORY_HOURLY for unit and component tests}
-          fi
-          echo "$SUITE $TARGET_SHA" >> "$GITHUB_STEP_SUMMARY"
-          printf '%s\n' "$command" > "$RUNNER_TEMP/tests.sh"
-          bash -euo pipefail "$RUNNER_TEMP/tests.sh"
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$TARGET_SHA" ]]
+          echo "full $TARGET_SHA" >> "$GITHUB_STEP_SUMMARY"
+          bash -euo pipefail .github/pr-factory/full.sh

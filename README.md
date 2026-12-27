@@ -48,12 +48,12 @@ Pythonで両ホストに直接配置する手順は[直接導入](docs/distribut
 
 ### 使い方
 
-初回は `OWNER/REPO` を開発対象に置き換えてsetupを実行します。ラベル、Draft時のCI、Ready時の静的CIとマージ条件を確認してからstartを実行してください。
+開発対象をクローンしたディレクトリのルートで会話を開き、初回にsetupを実行します。対象は `origin` から自動判定します。取得先と送信先が単一の同じGitHub.comリポジトリを指すことを確認し、起動中はその対象に固定します。導入PRをマージし、設定と実行結果を再確認してからstartを実行してください。
 
 | 操作 | Claude Codeのプラグイン | Codexのプラグイン |
 | --- | --- | --- |
-| ラベルの準備 | `/pr-factory:setup OWNER/REPO` | `$pr-factory:pr-factory setup OWNER/REPO` |
-| 最大5枠を起動 | `/pr-factory:start OWNER/REPO 入力フォームの改善` | `$pr-factory:pr-factory start OWNER/REPO 入力フォームの改善` |
+| CI/CDの調査と導入PRの作成 | `/pr-factory:setup` | `$pr-factory:pr-factory setup` |
+| 最大5枠を起動 | `/pr-factory:start 入力フォームの改善` | `$pr-factory:pr-factory start 入力フォームの改善` |
 | 別の会話から依頼 | `/pr-factory:request 途中の下書きを復元したい` | `$pr-factory:pr-factory request 途中の下書きを復元したい` |
 | 質問に回答 | `/pr-factory:answer 42 同じタブに限定` | `$pr-factory:pr-factory answer 42 同じタブに限定` |
 | 状況確認 | `/pr-factory:status` | `$pr-factory:pr-factory status` |
@@ -66,16 +66,26 @@ Codexでは `$` からインストール済みのPR-Factoryを選択できます
 
 起動元とは別に5つの子を許可できるホストを想定します。実際の並列数と継続時間は、ホストの上限、権限、契約の残量に依存します。起動元を開いたまま、別の会話から追加依頼を送れます。
 
-### CIを接続する
+### setupで導入先を整える
 
-既存のCIを利用するか、以下の設定例を導入先の `.github/workflows/` に同名で配置して既定ブランチに反映します。インストーラーはCIやリポジトリ設定を変更しません。
+**setupは既定ブランチのCI/CDと実行コストを調べ、必要な構成変更を実装したDraft PRを作ります。** セットアップのYAML解析にはPyYAML 6、標準構成の構文確認にはBashを使います。[実際のセットアップ手順](plugins/pr-factory/skills/pr-factory/references/setup.md)と[調査・PR作成の処理](plugins/pr-factory/skills/pr-factory/scripts/setup_ci.py)をSkillに同梱しています。
 
-| 設定例 | 導入先のActions変数 |
-| --- | --- |
-| [pr-factory-static.yml](examples/pr-factory-static.yml) | `PR_FACTORY_STATIC` に静的検査の実行コマンドを設定。成功時に自動マージするには、リポジトリでsquash mergeを許可し、`PR_FACTORY_AUTO_MERGE` を `true` にする |
-| [pr-factory-tests.yml](examples/pr-factory-tests.yml) | `PR_FACTORY_HOURLY` にユニット・コンポーネントテスト、`PR_FACTORY_FULL` に全件テストの実行コマンドを設定 |
+1. **現状を調べる。** 既存のワークフロー、直近の実行履歴、プレビュー、テストコマンド、保護規則、必須チェック、権限、公開条件を調べます。Draftの作成・更新、ブランチへのpush、マージで重い検査が重複しないかを確認します。
+2. **変更を用意する。** 不足するラベルを追加します。既定ブランチの確定SHAから専用のworktreeを作り、AIがプロジェクトの実際のコマンドに合わせて既存CI/CDを編集します。利用中のCIで要件を満たせる場合はその構成を使えます。すでに整っている場合は空のPRを作りません。
+3. **差分を検証して送る。** 導入時に同時反映が必要な変更をまとめ、検証したファイルを1回のpushで送ります。PRには検証結果、変更前後の実行回数と費用見込み、未確認事項を記載します。初回のpushとDraft作成には変更前のCIが走る可能性があります。
+4. **導入結果を確認する。** 導入PRには現在のマージ規則を適用します。統合後にsetupで再確認します。start時は導入PRが開いている場合、確認後に既定ブランチが進んだ場合、標準構成のファイルが不足している場合に起動を保留します。新しいSHAで再確認してから開始します。
 
-コマンドには依存関係の準備も含め、失敗時は非ゼロで終了させます。変数には管理者が確認したBashの手順だけを設定し、秘密情報を含めません。テンプレートを使用する場合は起動時に「同梱の静的CIを使用」と指定します。CDでは全件テスト用のワークフローを `workflow_call` で呼び、候補の `sha` を渡して成功後に同じ版を公開します。公開処理は導入先のCDが担当します。
+| 標準ワークフロー | 起動と実行内容 | 導入先のスクリプト |
+| --- | --- | --- |
+| [pr-factory-static.yml](examples/pr-factory-static.yml) | Ready時にSkillが起動。静的検査と結果反映を権限の異なる2ジョブに分離 | `.github/pr-factory/static.sh` |
+| [pr-factory-hourly.yml](examples/pr-factory-hourly.yml) | 毎時17分にユニット・コンポーネント全件。日次と重なる回を除く | `.github/pr-factory/hourly.sh` |
+| [pr-factory-tests.yml](examples/pr-factory-tests.yml) | 毎日02:17 JST、手動、リリース直前に統合・E2Eを含む全件 | `.github/pr-factory/full.sh` |
+
+標準構成ではワークフローを `.github/workflows/` に置きます。スクリプトには依存関係の準備を含め、失敗時に非ゼロで終了させます。CDの公開ジョブは全件テストを `workflow_call` で呼び出すジョブの成功を必須にし、検証した候補のSHAと成果物を使います。CDがない場合、公開先は追加しません。
+
+**PRだけで反映できない設定**も確認します。標準の自動マージにはsquashの許可、必要なトークン権限とActions変数 `PR_FACTORY_AUTO_MERGE=true` が必要です。必須チェック名は `pr-factory/static` です。組織の保護規則、本番承認、外部連携、支出上限の変更は管理権限と許可に従います。確認できない項目は未完了として報告します。
+
+**実行コストの目安**は、privateでGitHub-hosted標準Linuxを使い、1日100件が各1回Readyになり、各ジョブが1分以内に終わる場合、30日で静的CI 6,000分と定期テスト720分です。これは[ジョブごとに分単位で切り上げる計算](https://docs.github.com/en/billing/reference/actions-runner-pricing)の下限です。実際には長いテスト、再実行、CD、既存CI、外部サービスを加えて見積もります。
 
 ## 基本原則
 

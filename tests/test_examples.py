@@ -24,7 +24,7 @@ class WorkflowTests(unittest.TestCase):
                         READY_ID="123", BASE="main", GITHUB_ACTOR="owner",
                         GITHUB_REPOSITORY="owner/project", GITHUB_RUN_ID="7",
                         GITHUB_SERVER_URL="https://github.com", GITHUB_OUTPUT=str(self.d/"output"))
-        for key in ("static", "tests"):
+        for key in ("static", "hourly", "tests"):
             path = ROOT / "examples" / f"pr-factory-{key}.yml"
             setattr(self, key, yaml.load(path.read_text(), Loader=yaml.BaseLoader))
 
@@ -47,17 +47,17 @@ class WorkflowTests(unittest.TestCase):
                               cwd=self.d, capture_output=True, text=True).returncode
 
     def test_scripts_and_events(self):
-        for workflow in (self.static, self.tests):
+        for workflow in (self.static, self.hourly, self.tests):
             for job in workflow["jobs"].values():
                 for step in job["steps"]:
                     if "run" in step:
                         subprocess.run(["bash", "-n"], text=True, input=step["run"], check=True)
         self.assertEqual(["workflow_dispatch"], list(self.static["on"]))
-        self.assertEqual({"contents": "read"}, self.static["jobs"]["static"]["permissions"])
+        self.assertEqual({"contents": "read", "pull-requests": "read"}, self.static["jobs"]["static"]["permissions"])
         self.assertFalse(any("uses" in x for x in self.static["jobs"]["publish"]["steps"]))
 
     def test_stale_heads_and_old_ready_events(self):
-        for job in ("inspect", "publish"):
+        for job in ("static", "publish"):
             script = self.static["jobs"][job]["steps"][0]["run"]
             for env in (dict(ACTUAL="b"*40), dict(EVENT_ID="119")):
                 self.assertNotEqual(0, self.bash(script, MERGE="true", RESULT="success", **env))
@@ -73,12 +73,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("sha=" + "a"*40, (self.d/"merges").read_text())
 
     def test_hourly_daily_and_release(self):
-        workflow = self.tests
-        hourly, daily = (item["cron"] for item in workflow["on"]["schedule"])
-        choose = workflow["jobs"]["test"]["steps"][0]["run"]
-        for cron, req, suite in ((hourly, "", "hourly"), (daily, "", "full"),
-                                 (hourly, "a"*40, "full")):
-            self.assertEqual(0, self.bash(choose, EVENT="schedule", SCHEDULE=cron,
-                                         TARGET_SHA="a"*40, REQUESTED=req))
-            last = (self.d/"output").read_text().splitlines()[-1]
-            self.assertEqual("suite=" + suite, last)
+        self.assertEqual([{"cron": "17 0-16,18-23 * * *"}], self.hourly["on"]["schedule"])
+        self.assertEqual([{"cron": "17 17 * * *"}], self.tests["on"]["schedule"])
+        self.assertEqual("true", self.tests["on"]["workflow_call"]["inputs"]["sha"]["required"])
+        self.assertEqual({"static", "publish"}, set(self.static["jobs"]))
+        for wf, script in [(self.hourly, "hourly"), (self.tests, "full")]:
+            steps = wf["jobs"]["test"]["steps"]
+            self.assertEqual(0, self.bash(steps[0]["run"], TARGET_SHA="a"*40))
+            self.assertNotEqual(0, self.bash(steps[0]["run"], TARGET_SHA="main"))
+            self.assertIn("pr-factory/" + script + ".sh", steps[-1]["run"])
+            self.assertNotIn("pull_request", wf["on"])
+            self.assertNotIn("push", wf["on"])

@@ -14,7 +14,7 @@
 | [references](../plugins/pr-factory/skills/pr-factory/references/) | 必要なときに読み込む受付と作業の手順 |
 | [scripts](../plugins/pr-factory/skills/pr-factory/scripts/) | GitHubの操作と、任意のプロジェクト指示の追加 |
 | [commands](../plugins/pr-factory/commands/) | Claude Codeから短い名前で各操作を呼ぶための入口 |
-| [examples](../examples/) | 開発対象に合わせて選ぶGitHub Actionsの設定例。自動適用されない |
+| [examples](../examples/) | セットアップ用のGitHub Actions定義。ビルド時にSkillの `assets/` に同期する |
 
 共通のSkillからClaude CodeのAgentとCodexのサブエージェントを使い分けます。起動時に子へ渡す作業手順とスクリプトの絶対パスは、インストール先のファイルから算出します。対象プロジェクトの同名ファイルは読み込みません。
 
@@ -51,7 +51,7 @@ python3 tools/package.py --build
 | --- | --- |
 | `pr-factory-portable-<version>.zip` | OpenAI向けの情報を含む共通の `plugin.json` と `skills/` |
 | `pr-factory-claude-<version>.zip` | `.claude-plugin/plugin.json`、`commands/`、`skills/` |
-| `pr-factory-skill-<version>.zip` | `SKILL.md`、`references/`、`scripts/` |
+| `pr-factory-skill-<version>.zip` | `SKILL.md`、`references/`、`scripts/`、`assets/` |
 
 カタログ登録をローカルで確認するには、テスト用のプロファイルで以下を実行します。
 

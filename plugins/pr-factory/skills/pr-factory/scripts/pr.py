@@ -34,7 +34,7 @@ WORKFLOW = "pr-factory-static.yml"
 SKILL_DIR = Path(__file__).resolve().parent.parent
 
 
-class Error(Exception):
+class Error(RuntimeError):
     pass
 
 
@@ -57,13 +57,24 @@ def git(*args, cwd=None):
     return run("git", *args, cwd=cwd)
 
 
-def origin(repo, cwd=None):
-    check(re.fullmatch(r"[A-Za-z0-9-]+/[\w.-]+", repo, re.ASCII), "expected OWNER/REPO")
-    valid = {p + repo.lower() + suffix for suffix in ("", ".git")
-             for p in ("https://github.com/", "git@github.com:", "ssh://git@github.com/")}
+def detect_repo(cwd=None):
+    root = Path(git("rev-parse", "--show-toplevel", cwd=cwd)).resolve()
+    check(Path(cwd or ".").resolve() == root, "run from the checkout root")
+    names = []
     for flags in ((), ("--push",)):
-        targets = git("remote", "get-url", *flags, "--all", "origin", cwd=cwd).splitlines()
-        check(len(targets) == 1 and targets[0].lower() in valid, "origin must match --repo")
+        urls = git("remote", "get-url", *flags, "--all", "origin", cwd=cwd).splitlines()
+        check(len(urls) == 1, "expected one origin for fetch and push")
+        match = re.fullmatch(
+            r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+            r"([A-Za-z0-9-]+)/([\w.-]+?)(?:\.git)?/?", urls[0], re.ASCII | re.I)
+        check(match and match[2] not in (".", ".."), "expected a GitHub.com origin")
+        names.append(f"{match[1]}/{match[2]}")
+    check(names[0].lower() == names[1].lower(), "origin fetch and push differ")
+    return names[0]
+
+
+def origin(repo, cwd=None):
+    check(detect_repo(cwd).lower() == repo.lower(), "origin changed since target selection")
 
 
 def request(path, method="GET", payload=None):
@@ -121,6 +132,8 @@ def plan(prs, s):
         rank = priority(pr)
         if slot(pr) is None or rank is None or labels & {ASK, BLOCK, WORK}:
             continue
+        if pr["draft"] and pr["head"]["ref"].startswith("pr-factory/setup-"):
+            continue
         if pr["draft"] and slot(pr) == s:
             kind = "implement"
         elif not pr["draft"] and REVIEW in labels and reviewer(pr) == s:
@@ -156,6 +169,7 @@ class Factory:
         info = self.api("")
         check(info["full_name"].lower() == repo.lower() and info["permissions"].get("push")
               and not info["archived"], "expected a writable repository")
+        self.info = info
         self.base = info["default_branch"]
         self.workflow_url = "/actions/workflows/" + WORKFLOW
 
@@ -248,6 +262,7 @@ class Factory:
         check(isinstance(spec, dict), "expected JSON object")
         key = spec.get("key")
         check(isinstance(key, str) and KEY.fullmatch(key), "invalid request key")
+        check(not key.startswith("setup-"), "reserved setup branch")
         title = require_text(spec.get("title"), "title", 180)
         goal = require_text(spec.get("goal"), "goal")
         done = require_text(spec.get("done"), "done")
@@ -511,13 +526,24 @@ class Factory:
 
 def args():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--repo", required=True, help="explicit OWNER/REPO matching origin")
+    cli.add_argument("--repo", help="pin operations to the detected GitHub repository")
     sub = cli.add_subparsers(required=True, dest="cmd")
-    for name in ("setup", "status", "start", "draft", "answer", "next", "claim",
+    for name in ("target", "setup", "status", "start", "draft", "answer", "next", "claim",
                  "checkout", "handoff", "ready", "dispatch", "review", "verify",
                  "rework", "scan", "show"):
         cmd = sub.add_parser(name)
-        if name in ("setup", "status", "start", "draft"):
+        if name == "setup":
+            mode = cmd.add_mutually_exclusive_group()
+            for action in ("labels", "prepare", "check", "publish"):
+                mode.add_argument("--" + action, action="store_true")
+            cmd.add_argument("--existing", action="store_true", help="adapt custom workflows without copying templates")
+            cmd.add_argument("--daily-prs", type=int, default=100)
+            continue
+        if name == "start":
+            cmd.add_argument("--checked-sha", required=True, help="default SHA from the reviewed setup audit")
+            cmd.add_argument("--existing", action="store_true", help="verified custom CI")
+            continue
+        if name in ("target", "status", "draft"):
             continue
         if name == "scan":
             cmd.add_argument("since")
@@ -542,20 +568,34 @@ def args():
 
 
 def main(a):
-    f = Factory(a.repo)
     cmd = a.cmd
+    if cmd == "target":
+        check(a.repo is None, "target takes no --repo")
+        return dict(repo=detect_repo())
+    check(a.repo is not None, "pin --repo to the result of target")
+    f = Factory(a.repo)
     if cmd == "setup":
-        return f.setup()
+        import setup_ci
+        return setup_ci.setup(f, a, git, run, LABELS)
     if cmd == "start":
+        import setup_ci
+        check(not setup_ci.pending(f), "finish the open setup PR before launching workers")
+        current = f.api("/commits/" + quote(f.base, safe=""))["sha"]
+        check(a.checked_sha == current, "default branch changed; recheck setup before starting")
+        if not a.existing:
+            report = setup_ci.inventory(git, current, 100)
+            check(not report["missing_standard"] and not report["invalid"],
+                  "incomplete standard CI; run setup or verify custom CI")
         missing = set(LABELS) - {x["name"] for x in f.pages("/labels")}
         check(not missing, f"run setup; missing {sorted(missing)}")
         guide = SKILL_DIR / "references" / "worker.md"
         helper = SKILL_DIR / "scripts" / "pr.py"
         check(guide.is_file() and helper.is_file(), "missing installed worker resources")
         target = git("rev-parse", "--show-toplevel")
-        return dict(repo=f.repo, actor=f.me, base=f.base,
+        mode = "existing project CI" if a.existing else "standard CI with --dispatch"
+        return dict(repo=f.repo, actor=f.me, base=f.base, ci=mode,
                     prompts=[f"PR-Factory worker {s} for {f.repo}. Use slot {s} only. "
-                             f"Work in {target!r}. Read {str(guide)!r}. "
+                             f"Work in {target!r}. Use {mode}. Read {str(guide)!r}. "
                              f"Run the installed helper {str(helper)!r} from the target checkout. "
                              "Do not spawn children." for s in SLOTS],
                     in_progress=[summary(p) for p in f.opens() if WORK in tags(p)])
