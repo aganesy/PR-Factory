@@ -44,6 +44,7 @@ class GitHub:
         self.dispatches = []
         self.runs = []
         self.events = []
+        self.transitions = []
 
     def bare(self, *args):
         return git("--git-dir", str(self.remote), *args)
@@ -130,6 +131,13 @@ class GitHub:
         if parts[0] == "pulls" and len(parts) == 2:
             return p
         action = parts[2]
+        if action == "ccr":
+            assert pf.cloud() and method == "POST" and parts[0] == "pulls"
+            assert parts[3] in ("convert_to_draft", "ready_for_review")
+            assert p["draft"] == (parts[3] == "ready_for_review")
+            self.transitions.append((n, parts[3]))
+            p["draft"] = parts[3] == "convert_to_draft"
+            return
         if action == "assignees":
             p["assignees"] = [{"login": u} for u in data["assignees"]]
         elif action == "labels":
@@ -165,7 +173,7 @@ class Repository(unittest.TestCase):
         cls.root = Path(cls.tmp.name)
         cls.old = Path.cwd()
         os.chdir(cls.root)
-        cls.env = patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+        cls.env = patch.dict(os.environ, CLAUDE_CODE_REMOTE="", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                              GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.org",
                              GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.org")
         cls.env.start()
@@ -359,6 +367,24 @@ class Repository(unittest.TestCase):
         with self.assertRaises(pf.Error):
             self.f.claim(1, 1, p["sha"])
 
+    def test_cloud_session_avoids_graphql(self):
+        calls = []
+
+        def api(suffix, method="GET", payload=None):
+            calls.append((method, suffix))
+            return {"merged_at": "2026-01-01T00:00:00Z" if suffix == "/pulls/8" else None}
+
+        draft = dict(number=1, draft=True, labels=[], body="<!-- pr-factory deps=8,9 -->\n")
+        with patch.dict(os.environ, CLAUDE_CODE_REMOTE="true"), patch.object(self.f, "api", api), \
+                patch.object(pf, "run", side_effect=AssertionError("no gh pr")), \
+                patch.object(pf, "request", side_effect=AssertionError("no GraphQL")):
+            self.f.set_draft(1, False)
+            self.f.set_draft(1, True)
+            for _ in range(2):
+                self.assertEqual({1: False, 8: True, 9: False}, self.f.dependency_snapshot([draft]))
+        self.assertEqual([("POST", "/pulls/1/ccr/ready_for_review"), ("POST", "/pulls/1/ccr/convert_to_draft"),
+                          ("GET", "/pulls/8"), ("GET", "/pulls/9"), ("GET", "/pulls/9")], calls)
+
     def test_ready_review_verify_dispatch(self):
         a = self.f.draft(spec(1, fix=True))
         sha = self.f.claim(1, 1, a["sha"])["sha"]
@@ -417,6 +443,32 @@ class Repository(unittest.TestCase):
             head.write_text(real)
             pf.fetch("refs/heads/absent")
         clock.sleep.assert_not_called()
+        with patch.object(pf.time, "sleep") as sleep, self.assertRaises(pf.Error):
+            pf.fetch("refs/heads/worktrees/nonexistent/HEAD")
+        sleep.assert_not_called()
+
+    def test_cloud_fetch_retries_before_error_redaction(self):
+        pf.git("worktree", "add", "--detach", str(self.root / "cloud-adding"), "HEAD")
+        self.addCleanup(pf.git, "worktree", "remove", "--force", str(self.root / "cloud-adding"))
+        head = Path(".git/worktrees/cloud-adding/HEAD")
+        real = head.read_text()
+        with patch.dict(os.environ, CLAUDE_CODE_REMOTE="true"), patch.object(pf.time, "sleep") as sleep:
+            head.write_text("0" * 40 + "\n")
+            sleep.side_effect = lambda _: head.write_text(real)
+            pf.fetch("refs/heads/main")
+            sleep.assert_called_once_with(0.1)
+            sleep.side_effect = None
+            sleep.reset_mock()
+            head.write_text("0" * 40 + "\n")
+            with self.assertRaises(pf.IncompleteWorktree) as failure:
+                pf.fetch("refs/heads/main")
+            self.assertNotIn("cloud-adding", str(failure.exception))
+            self.assertEqual(sleep.call_count, 5)
+            head.write_text(real)
+            sleep.reset_mock()
+            with self.assertRaises(pf.Error):
+                pf.fetch("refs/heads/worktrees/nonexistent/HEAD")
+            sleep.assert_not_called()
 
     def test_post_merge_comment_and_ci_failure(self):
         self.f.draft(spec(1))

@@ -72,6 +72,39 @@ class Distribution(unittest.TestCase):
                 result = subprocess.check_output(cmd, cwd=tmp, text=True)
                 self.assertIn("handoff", result)
 
+    def test_claude_project_commands_and_guarded_refresh(self):
+        with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
+            project = Path(td) / "project"
+            subprocess.run(["git", "init", "-q", str(project)], check=True)
+            install.install(project, claude_project=True)
+            self.assertFalse((project / ".agents").exists())
+            self.assertFalse((project / "CLAUDE.md").exists())
+            commands = project / ".claude/commands/pr-factory"
+            self.assertEqual(len(list(commands.glob("*.md"))), 7)
+            for name in package.COMMANDS:
+                body = (commands / (name + ".md")).read_text()
+                self.assertIn(".claude/skills/pr-factory/SKILL.md", body)
+                self.assertNotIn("CLAUDE_PLUGIN_ROOT", body)
+            old = Path(td) / "prior"
+            old.mkdir()
+            previous = b"trusted old skill"
+            (old / "SKILL.md").write_bytes(previous)
+            entry = project / ".claude/skills/pr-factory/SKILL.md"
+            entry.write_bytes(previous)
+            setup = commands / "setup.md"
+            original = setup.read_bytes()
+            setup.write_bytes(b"local edit")
+            with self.assertRaisesRegex(ValueError, "setup.md"):
+                install.install(project, claude_project=True, upgrade_from=old)
+            self.assertEqual(entry.read_bytes(), previous)
+            setup.write_bytes(original)
+            with self.assertRaisesRegex(ValueError, "outside"):
+                install.install(project, claude_project=True, upgrade_from=entry.parent)
+            install.install(project, claude_project=True, upgrade_from=old, dry_run=True)
+            self.assertEqual(entry.read_bytes(), previous)
+            install.install(project, claude_project=True, upgrade_from=old)
+            self.assertEqual(entry.read_bytes(), (package.SKILL / "SKILL.md").read_bytes())
+
     def test_project_install_is_self_contained(self):
         with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
             project = Path(td) / "test checkout"

@@ -54,7 +54,7 @@ jobs:
         if: steps.candidate.outputs.version != ''
         with:
           python-version: '3.12'
-      - name: Run all suites including 100 simulated PRs
+      - name: Run all suites including 100 simulated PRs per mode
         if: steps.candidate.outputs.version != ''
         run: |
           set -euo pipefail

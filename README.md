@@ -10,7 +10,7 @@ AI workers make changes in parallel, integrate them into `main` continuously and
 
 ## Installation
 
-Choose one installation method per host to avoid duplicate skills. You need Python 3.10+, Git and a stored GitHub CLI login (`gh auth login`). The helper does not forward environment-only credentials. The same account must be able to write branches, labels and PRs in the target GitHub.com repository. Use a single `origin` with matching fetch and push destinations.
+Choose one installation method per host to avoid duplicate skills. You need Python 3.10+, Git and GitHub CLI. Local sessions use a stored login (`gh auth login`). [Claude Code cloud sessions](#claude-code-in-the-cloud) use the connected session. Use one account with access to branches, labels, PRs and Actions in the target GitHub.com repository. The `origin` fetch and push destinations must match.
 
 ### Claude Code
 
@@ -21,6 +21,16 @@ In a Claude Code conversation, run
 /plugin install pr-factory@aganesy
 /reload-plugins
 ```
+
+### Claude Code in the cloud
+
+Add the marketplace `aganesy/PR-Factory` to your [Claude account](https://claude.ai/customize/plugins), install `pr-factory` and start a new cloud session with the target repository attached. See [cloud plugin installation](https://code.claude.com/docs/en/plugins/install) and [GitHub access in cloud environments](https://code.claude.com/docs/en/cloud-environments). A local plugin installation alone does not provision a cloud session.
+
+If you prefer to commit the skill and all seven `/pr-factory:…` commands, use the [Claude project installer](docs/distribution.md#claude-project-installation). A copy in your project stays at its installed version until you update it. The Skills CLI installs the standalone skill only.
+
+- In a Claude Code remote session (`CLAUDE_CODE_REMOTE=true`), the helper forwards the session's GitHub authentication to `gh` and HTTPS proxy settings to `gh` and Git. It does not forward these variables to project test or Bash processes. Leave custom GitHub tokens unset when using the managed connection.
+- Use the normal operations below. Cloud workers read dependencies through REST and request Draft/Ready changes through the Claude cloud proxy's `ccr` routes. These routes are specific to that host. They require no extra Actions job. If unavailable, check the actual PR state and resume locally with a stored login. Avoid replaying a write that may have succeeded.
+- For diagnosis, ask for a read-only `setup` audit. An offline inventory (`PF setup --offline` in the [helper notation](plugins/pr-factory/skills/pr-factory/references/operations.md)) examines committed files at the local HEAD without contacting GitHub. It cannot verify credentials, permissions, labels or launch readiness.
 
 ### Codex
 
@@ -151,7 +161,7 @@ Up to five autonomous sessions share implementation, fixes, review and investiga
 3. Record targeted tests and head SHA, request review and mark Ready. CI and review run concurrently while the implementer moves on. The next live slot other than the implementer reviews. Keep review pending if no independent slot is available.
 4. Confirm an interrupted worker has exited. Preserve and push unsent changes and record remaining work before handoff. Retest a pushed Draft at the same SHA. After an interrupted Ready transition, clear stale work labels and reconcile CI and the final review.
 
-Claims use an empty commit based on the current head and a fast-forward update to detect competing claims on the same PR. Label changes across separate PRs are not atomic. Avoid duplicate slots and reconcile ambiguous ownership against both PRs and worktrees.
+Claims use an empty commit based on the current head and a fast-forward update to detect competing claims on the same PR. The helper coordinates Git fetches with worktree registration and removal using short-lived OS locks. These locks store no assignment data. If another Git process exposes an incomplete worktree HEAD, checkout retries the fetch up to five times over 3.1 seconds. Authentication errors and missing branches fail immediately. Label changes across separate PRs are not atomic. Avoid duplicate slots and reconcile ambiguous ownership against both PRs and worktrees.
 
 | Example allocation | Implementation and fixes | Reviews | Daily analysis |
 | --- | ---: | ---: | ---: |
@@ -234,7 +244,7 @@ Track merge count, critical path pass rate, oldest unresolved critical work, tim
 
 ## Releasing PR-Factory
 
-The [release workflow](.github/workflows/release.yml) runs the full suite and a five-worker, 20-round simulation when the version increases or a maintainer dispatches an unpublished version from `main`. Success publishes three ZIPs with SHA-256 checksums to [GitHub Releases](https://github.com/aganesy/PR-Factory/releases) and advances `stable`. See [distribution](docs/distribution.md) and [privacy](PRIVACY.md).
+The [release workflow](.github/workflows/release.yml) runs the full suite and two 20-round simulations with five workers each when the version increases or a maintainer dispatches an unpublished version from `main`. Success publishes three ZIPs with SHA-256 checksums to [GitHub Releases](https://github.com/aganesy/PR-Factory/releases) and advances `stable`. See [distribution](docs/distribution.md) and [privacy](PRIVACY.md).
 
 ## Validation and limits
 
@@ -243,7 +253,7 @@ python3 tools/package.py
 python3 tools/test_all.py
 ```
 
-Tests use temporary Git repositories and a simulated GitHub API. The operational exercise checks interruptions, contention, monitoring, idle requests and all 100 changes on a local `main`. Workflow tests require PyYAML, Bash and jq. These offline tests run without live model sessions or GitHub credentials.
+Tests use temporary Git repositories and a simulated GitHub API. The operational exercise checks interruptions, contention, monitoring, idle requests and 100 changes per mode on a local `main` (200 total across local and simulated Claude cloud operation). Workflow tests require PyYAML, Bash and jq. These offline tests run without live model sessions or GitHub credentials.
 
 - Draft creation, claiming and handoff use empty commits. If project rules reject them or API branch updates, inspect the corresponding PR and branch before retrying.
 - The helper checks command exit status. Test selection, review quality and semantic deduplication depend on the workers and developer.

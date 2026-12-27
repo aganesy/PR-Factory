@@ -1,5 +1,6 @@
 """Stateless PR-Factory operations. GitHub owns all shared state."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import monitor
 import json
@@ -47,10 +48,18 @@ class RateLimited(Error):
     """Stop this invocation instead of automatically replaying writes."""
 
 
+class IncompleteWorktree(Error):
+    """Fetch saw an invalid HEAD while Git was registering a worktree."""
+
 
 def check(condition, message):
     if not condition:
         raise Error(message)
+
+
+def cloud():
+    """Claude Code cloud sessions authenticate through a proxy and refuse GraphQL."""
+    return os.getenv("CLAUDE_CODE_REMOTE") == "true"
 
 
 def process_env(tool):
@@ -98,16 +107,31 @@ def process_env(tool):
             GOROOT=os.getenv("GOROOT"), CARGO_HOME=os.getenv("CARGO_HOME"),
             RUSTUP_HOME=os.getenv("RUSTUP_HOME"),
         )
+    if cloud() and tool in ("git", "gh"):
+        values.update(HTTPS_PROXY=os.getenv("HTTPS_PROXY"), NO_PROXY=os.getenv("NO_PROXY"),
+                      https_proxy=os.getenv("https_proxy"), no_proxy=os.getenv("no_proxy"))
+        if tool == "gh":
+            values.update(GH_TOKEN=os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN"))
     env = {name: value for name, value in values.items() if value is not None}
     env.update(GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
     return env
 
 
 def run(*args, cwd=None, data=None, timeout=120):
+    env = process_env(args[0])
+    if args[:2] == ("git", "fetch"):
+        env["LC_ALL"] = "C"  # Match Git's diagnostic independently of the user's locale.
     result = subprocess.run(args, cwd=cwd, input=data or "", capture_output=True,
                             encoding="utf-8", errors="replace", timeout=timeout,
-                            env=process_env(args[0]))
+                            env=env)
     if result.returncode:
+        # Classify before redaction. A branch named worktrees/.../HEAD or
+        # an authentication failure must never trigger the retry loop.
+        if args[:2] == ("git", "fetch"):
+            bad = re.search(r"^fatal: bad object (worktrees/[^/\r\n]+/HEAD)\r?$", result.stderr, re.M)
+            if bad:
+                path = "a worktree HEAD" if cloud() else bad[1]
+                raise IncompleteWorktree(f"git fetch failed: bad object at {path}")
         if args[:2] == ("gh", "api"):
             headers = result.stdout.partition("\n\n")[0]
             fields = {k.strip().lower(): v.strip() for k, _, v in
@@ -122,21 +146,72 @@ def run(*args, cwd=None, data=None, timeout=120):
                           int(reset) if exhausted and reset.isdigit() else 0)
                 raise RateLimited("GitHub rate limit; do not retry before " +
                                   monitor.iso(due + 1 if due > now else now + 60))
+        if cloud() and args[0] in ("git", "gh"):
+            # A failed transport may print a credentialed URL. Report only a status.
+            code = re.search(r"HTTP/\S+ (\d{3})", result.stdout[:100])
+            status = " HTTP " + code[1] if code else ""
+            hint = ("Check the attached repository, GitHub connection and permissions. "
+                    "For a local inventory use setup --offline.")
+            if args[:2] == ("gh", "api") and any("/ccr/" in a for a in args):
+                hint = ("Cloud PR transition not confirmed. Check the PR before retrying. "
+                        "If this host lacks the transition route, use a local session.")
+            raise Error(f"{args[0]} {args[1]} failed in Claude cloud{status}. " + hint)
         raise Error(f"{args[0]} {args[1]} failed: {result.stderr.strip()[-700:]}")
     return result.stdout.strip()
 
 
+@contextmanager
+def worktree_guard(cwd, fetching):
+    """Keep git fetch from seeing an incomplete worktrees/<id>/HEAD.
+
+    Kernel locks span separate workers and disappear on exit. No work state
+    or owner information is stored locally. Only Git metadata needs protection.
+    """
+    common = Path(run("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd))
+    if os.name == "nt":
+        import msvcrt
+        # Windows has no directory flock. The OS removes this empty handle
+        # when the last process closes it, including after a crash.
+        lock = common / "pr-factory-worktrees.lock"
+        check(not lock.is_symlink(), "unsafe Git worktree lock")
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_TEMPORARY, 0o600)
+        try:
+            deadline = time.monotonic() + 180
+            while True:
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise Error("Git worktree operation busy; retry after checkout")
+                    time.sleep(0.1)
+            yield
+        finally:
+            os.close(fd)
+    else:
+        import fcntl
+        fd = os.open(common, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH if fetching else fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+
 def git(*args, cwd=None):
+    if args[:1] == ("fetch",) or args[:2] in (("worktree", "add"), ("worktree", "remove")):
+        with worktree_guard(cwd, fetching=args[0] == "fetch"):
+            return run("git", *args, cwd=cwd)
     return run("git", *args, cwd=cwd)
 
 
 def fetch(ref):
-    # While another worker runs "git worktree add", that worktree's HEAD is briefly null and fetch rejects it.
+    # External Git processes do not share the workers' worktree guard.
     for delay in (0.1, 0.2, 0.4, 0.8, 1.6, None):
         try:
             return git("fetch", "--no-tags", "--no-write-fetch-head", "origin", ref)
-        except Error as exc:
-            if delay is None or not re.search(r"\bworktrees/[^/\s]+/HEAD\b", str(exc)):
+        except IncompleteWorktree:
+            if delay is None:
                 raise
             time.sleep(delay)
 
@@ -295,17 +370,39 @@ class Factory:
     def __init__(self, repo):
         origin(repo)
         self.repo = repo
-        self.me = request("user")["login"]
+        actor = request("user")
+        check(isinstance(actor, dict) and actor.get("login"), "cannot verify the GitHub account")
+        self.me = actor["login"]
         info = self.api("")
-        check(info["full_name"].lower() == repo.lower() and info["permissions"].get("push")
+        check(info["full_name"].lower() == repo.lower() and (info.get("permissions") or {}).get("push")
               and not info["archived"], "expected a writable repository")
+        self.authentication = "Claude cloud" if cloud() else "stored GitHub CLI login"
         self.active = SLOTS
+        self.landed = set()  # Merged dependencies never change.
         self.info = info
         self.base = info["default_branch"]
         self.workflow_url = "/actions/workflows/" + WORKFLOW
 
     def api(self, suffix, method="GET", payload=None):
         return request(f"repos/{self.repo}{suffix}", method, payload)
+
+    def set_draft(self, n, draft):
+        if cloud():
+            self.api(f"/pulls/{n}/ccr/" + ("convert_to_draft" if draft else "ready_for_review"), "POST")
+        else:
+            run("gh", "pr", "ready", str(n), *(["--undo"] if draft else []), "--repo", "github.com/" + self.repo)
+
+    def confirm_transition(self, n, sha, draft):
+        # The host may return before the state is visible. Do not clear labels
+        # or dispatch checks on the assumption that a successful POST is enough.
+        for delay in (0, 1, 2, 4):
+            if delay:
+                time.sleep(delay)
+            p = self.get(n)
+            check(head(p) == sha and p["state"] == "open", "head or PR changed during transition")
+            if p["draft"] == draft:
+                return
+        raise Error("transition not confirmed; reconcile the PR and preserve unsent work")
 
     def pages(self, path, **filters):
         page = 1
@@ -523,11 +620,25 @@ class Factory:
         result = {p["number"]: False for p in prs}
         missing = sorted({n for p in prs if p["draft"] and not tags(p) & {WORK, BLOCK, ASK}
                           for n in deps(p)} - result.keys())
+        if cloud() and len(set(missing) - self.landed) > 3:
+            # Cover most large backlogs with one REST page. Check older PRs
+            # individually and cache only confirmed merges for this invocation.
+            wanted = set(missing) - self.landed
+            page = self.api("/pulls?state=all&sort=updated&direction=desc&per_page=100")
+            for p in page:
+                n = p["number"]
+                if n in wanted and "merged_at" in p:
+                    result[n] = bool(p["merged_at"])
+                    if result[n]:
+                        self.landed.add(n)
+            missing = [n for n in missing if n not in result]
         for offset in range(0, len(missing), 50):
             batch = missing[offset:offset+50]
-            if len(batch) == 1:
-                n = batch[0]
-                result[n] = bool(self.api(f"/pulls/{n}").get("merged_at"))
+            if len(batch) == 1 or cloud():
+                for n in batch:
+                    if n not in self.landed and self.api(f"/pulls/{n}").get("merged_at"):
+                        self.landed.add(n)
+                    result[n] = n in self.landed
                 continue
             fields = " ".join(f"p{n}:pullRequest(number:{n}){{merged}}" for n in batch)
             owner, name = self.repo.split("/")
@@ -734,7 +845,9 @@ class Factory:
                      f"Implementation slot {s} · Review slot {reviewer(p, self.active) or 'awaiting another worker'}")
         self.labels(n, add=[REVIEW, DISPATCH] if dispatch else [REVIEW])
         self.guard(n, s, local, True)
-        run("gh", "pr", "ready", str(n), "--repo", "github.com/" + self.repo)
+        self.set_draft(n, False)
+        if cloud():
+            self.confirm_transition(n, local, False)
         self.labels(n, remove=[WORK])
         if dispatch:
             return self.dispatch(n, local)
@@ -839,7 +952,9 @@ class Factory:
         p = self.get(n)
         check(delegate(p, self.active) == s and p["state"] == "open" and not p["draft"] and head(p) == sha,
               "expected assigned ready PR")
-        run("gh", "pr", "ready", str(n), "--undo", "--repo", "github.com/" + self.repo)
+        self.set_draft(n, True)
+        if cloud():
+            self.confirm_transition(n, sha, True)
         self.labels(n, remove=[WORK, REVIEW, WATCH, DISPATCH])
         return summary(self.get(n))
 
@@ -885,7 +1000,7 @@ def args():
             cmd.add_argument("--active", type=active_slots, default=SLOTS)
         if name == "setup":
             mode = cmd.add_mutually_exclusive_group()
-            for action in ("labels", "prepare", "check", "publish"):
+            for action in ("labels", "prepare", "check", "publish", "offline"):
                 mode.add_argument("--" + action, action="store_true")
             cmd.add_argument("--existing", action="store_true", help="adapt custom workflows without copying templates")
             cmd.add_argument("--daily-prs", type=int, default=100)
@@ -942,6 +1057,13 @@ def main(a):
         check(a.repo is None, "target takes no --repo")
         return dict(repo=detect_repo())
     check(a.repo is not None, "pin --repo to the result of target")
+    if cmd == "setup" and getattr(a, "offline", False):
+        import setup_ci
+        origin(a.repo)
+        check(0 < a.daily_prs <= 100000, "expected a positive daily PR target")
+        sha = git("rev-parse", "HEAD")
+        return dict(repo=a.repo, local_head=sha, github="not checked; cannot authorize start",
+                    **setup_ci.inventory(git, sha, a.daily_prs))
     f = Factory(a.repo)
     f.active = getattr(a, "active", SLOTS)
     if cmd == "setup":

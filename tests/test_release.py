@@ -46,6 +46,20 @@ class Gate(unittest.TestCase):
                 self.assertEqual("bin", values["PATH"])
                 self.assertFalse(values.keys() & {"GH_TOKEN", "SOME_SECRET", "OPENAI_API_KEY", "GIT_DIR"})
 
+    def test_cloud_process_environment(self):
+        proxy = {"HTTPS_PROXY": "http://proxy", "NO_PROXY": "localhost"}
+        with patch.dict(os.environ, {"CLAUDE_CODE_REMOTE": "true", "GH_TOKEN": "private",
+                                     "SOME_SECRET": "x", **proxy}, clear=True):
+            values = {name: pr.process_env(name) for name in ("git", "gh", "test", "bash")}
+        self.assertEqual({"GH_TOKEN": "private", **proxy},
+                         {k: values["gh"][k] for k in ("GH_TOKEN", *proxy)})
+        self.assertEqual(proxy, {k: values["git"][k] for k in proxy})
+        self.assertNotIn("GH_TOKEN", values["git"])
+        for name in ("test", "bash"):
+            self.assertFalse(values[name].keys() & {"GH_TOKEN", *proxy})
+        for env in values.values():
+            self.assertNotIn("SOME_SECRET", env)
+
 
 @unittest.skipUnless(all(shutil.which(cmd) for cmd in ("bash", "jq", "sha256sum", "cmp")), "needs Linux tools")
 class Release(unittest.TestCase):

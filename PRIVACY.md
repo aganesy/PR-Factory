@@ -10,6 +10,10 @@ PR-Factory is an open-source developer tool distributed by [aganesy](https://git
 - Your repository's visibility controls who can see those records. Public pull requests, commits and discussions can be read by anyone. Never include credentials, private customer data or sensitive logs in requests or reports.
 - Project commands run on your machine with your account's access. Use a trusted checkout and an isolated test environment. Your project's own commands and workflows may use other services.
 
+## GitHub authentication
+
+Local sessions use the stored GitHub CLI login. In a Claude Code cloud session the helper passes the session's GitHub token or managed placeholder only to the GitHub CLI, and the session's HTTPS proxy and bypass list only to Git and the GitHub CLI. It does not write those values to PRs or files, or pass them to project test commands. Environment filtering does not isolate the filesystem or network. Prefer the managed connection and run only reviewed project commands.
+
 ## Storage and control
 
 Local Git worktrees and host session records can remain after a run. GitHub stores PRs, branches, commits and workflow records according to its own and the repository owner's policies. PR-Factory imposes no independent retention period. Stop the workers before removing local worktrees, preserve any unsent changes, and use your host and GitHub controls to manage stored data and revoke access. Removing the plugin does not delete GitHub records.

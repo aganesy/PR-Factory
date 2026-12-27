@@ -21,9 +21,11 @@ Acknowledge your slot S to the launcher. Wait for the confirmed live LIST (for e
 
 ## CI, review and verification
 
+- In Claude Code cloud sessions use the installed helper for all PR state changes. It uses the host's REST routes to mark Ready or convert to Draft. Check the head and state if a transition is uncertain. Preserve the worktree and do not dispatch static CI until Ready is confirmed. If a route is unavailable, report the affected PR for local reconciliation and continue independent work. Never switch to GraphQL, an alternate credential or unattended retries.
+
 - Standard CI matches the PR number, head SHA and Ready event ID for Ready PRs with `ci:dispatch`. Allow 180 seconds for uncertain delivery. For `check delivery`, inspect run history, permissions and the workflow. For `check merge`, examine merge requirements and the actual result. Reconcile custom CI through the project's own history. Avoid duplicate dispatches.
 - Investigate `failed` and `cancelled` runs. For a necessary static fix, use `PF rework N S SHA --active LIST` and refresh the same Draft. Reviews and scheduled failures do not block merges.
-- The next live slot other than the implementer reviews. If none is available, keep the work pending and notify the launcher. Check `gh pr diff N --repo OWNER/REPO`, the exact SHA, relevant code and existing verified findings even after merge. Examine permissions, data integrity, concurrency, API consumers and missing tests.
+- The next live slot other than the implementer reviews. If none is available, keep the work pending and notify the launcher. Check `gh api --hostname github.com -H "Accept: application/vnd.github.diff" repos/OWNER/REPO/pulls/N` on the pinned managed PR, the exact SHA, relevant code and existing verified findings even after merge. Examine permissions, data integrity, concurrency, API consumers and missing tests.
 - Confirm or create one fix Draft per independent finding. Send the result and fix URLs, or an explicit clean review, on stdin to `PF review N S SHA --active LIST`. Track early reviews through `review:watch` and review each new SHA.
 - After a fix merges, reproduce the original failure conditions on the merged commit. If unresolved, open another fix Draft. Send the tested merge SHA, result and follow-up URL on stdin to `PF verify N S SHA --active LIST`. The argument SHA is the final PR head from `next`. Never mark untested work complete.
 
