@@ -113,7 +113,7 @@ class CloudOperations(unittest.TestCase):
     def test_unconfirmed_cloud_state_preserves_work_and_blocks_static_dispatch(self):
         with fixture() as (f, hub), patch.dict(os.environ, CLAUDE_CODE_REMOTE="true"):
             args = claim_and_edit(f, hub, f.draft(t.spec(1)))
-            with patch.object(f, "set_draft"), patch.object(pf.time, "sleep"):
+            with patch.object(f, "set_draft"), patch.object(pf, "time"):
                 with self.assertRaisesRegex(pf.Error, "transition not confirmed"):
                     f.ready(*args)
             self.assertEqual(hub.dispatches, [])

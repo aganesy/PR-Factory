@@ -41,14 +41,16 @@ python3 PR-Factory/install.py /path/to/project --claude-project
 
 This writes `.claude/skills/pr-factory/` and `.claude/commands/pr-factory/`. It leaves Codex, project instructions, labels and workflows unchanged. It does not run setup. Use one installation method in a session to avoid duplicate commands.
 
-For a vendored update, extract the previous trusted `pr-factory-skill-<version>.zip` outside the target and pass that extracted directory as `--upgrade-from`. The directory must contain the old `SKILL.md` at its root. For example, with the previous archive extracted under `/tmp/pr-factory-old` and a checkout of the new release, run
+For a vendored Claude project update, verify and extract the **previous** trusted `pr-factory-claude-<version>.zip` outside the target. Use the directory containing `commands/`, `skills/` and `.claude-plugin/`. The installer compares both skill files and project command wrappers against that version, including the substitution of the project skill path. The standalone skill ZIP is sufficient only when no command wrappers need updating.
+
+With the previous plugin extracted under `/tmp/pr-factory-old` and the new release checked out under `PR-Factory`, run
 
 ```bash
 python3 PR-Factory/install.py /path/to/project --claude-project --upgrade-from /tmp/pr-factory-old --dry-run
 python3 PR-Factory/install.py /path/to/project --claude-project --upgrade-from /tmp/pr-factory-old
 ```
 
-The installer compares each differing skill file with the prior copy before writing. It refuses unexpected edits and differing command wrappers, preserves unrelated files and never deletes retired files. Review the resulting diff and restart the session after adoption.
+The installer refuses unexpected edits before writing, preserves unrelated files and never deletes retired files. Review the diff and restart the session after adoption. A bare `/pr-factory:start` authorizes continuous discovery and implementation. Verify setup and subscription capacity first.
 
 ## Generate and validate packages
 

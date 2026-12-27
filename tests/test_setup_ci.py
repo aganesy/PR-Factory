@@ -73,7 +73,7 @@ class Bootstrap(unittest.TestCase):
         self.assertEqual("user changes", Path("app.txt").read_text())
         self.assertEqual(self.base, self.hub.bare("rev-parse", "main"))
         self.assertIn("estimate 6720", p["body"])
-        self.assertEqual("idle", self.f.next(1, 0)["action"])
+        self.assertEqual("discover", self.f.next(1, 0)["action"])
         with self.assertRaisesRegex(pf.Error, "setup PR"):
             pf.main(SimpleNamespace(repo=t.REPO, cmd="start"))
         with self.assertRaisesRegex(ValueError, "open setup"):

@@ -1,6 +1,6 @@
 # PR-Factory
 
-Run up to five coding sessions against a GitHub repository. A separate conversation can refine new requests and open small draft pull requests while workers continue. Assignments, dependencies and follow-up reviews live on GitHub.
+Start up to five coding sessions on a GitHub repository with an empty queue. Workers continuously investigate the product, business processes, repository structure, CI/CD, coverage, tests and refactoring opportunities. They open focused draft pull requests for verified improvements, implement them and review each other. Assignments, dependencies and follow-up reviews live on GitHub.
 
 ## Requirements
 
@@ -34,8 +34,8 @@ In cloud sessions the helper uses REST for dependencies and host-specific Draft/
 Select **pr-factory** in your host, then provide an operation.
 
 - `setup` audits CI/CD, repository rules and execution costs, prepares labels and opens a draft PR with verified configuration changes when needed. Recheck setup after merge.
-- `request <change>` opens focused draft PRs after clarification.
-- `start <scope>` launches the workers under the current host.
+- `request <change>` opens focused draft PRs in the launcher or another conversation while workers continue.
+- `start` needs no task. It authorizes repository-wide discovery and ongoing implementation through PRs. Workers return to local investigation when nothing is actionable. Continuous analysis uses subscription quota.
 - `answer <number> <text>` resolves an intake question.
 - `status` shows work. `stop` stops the workers in their original host.
 - `route` separately opts in to appending intake instructions to `AGENTS.md` and `CLAUDE.md`. Installation and setup leave those files alone.

@@ -1,5 +1,6 @@
 """Stateless PR-Factory operations. GitHub owns all shared state."""
 import argparse
+import discovery
 from contextlib import contextmanager
 import hashlib
 import monitor
@@ -300,6 +301,12 @@ def draft_job(p):
             and not p["head"]["ref"].startswith("pr-factory/setup-"))
 
 
+def order(p):
+    # At equal priority favor operator requests and verified incident intake.
+    auto = (p.get("body") or "").splitlines()[1:2] == ["<!-- pr-factory discovery -->"]
+    return priority(p), auto, p["number"]
+
+
 def busy(prs):
     return {slot(p) for p in prs if p["draft"] and WORK in tags(p)}
 
@@ -321,7 +328,7 @@ def plan(prs, s, active=SLOTS):
         owned = [p for p in prs if p["draft"] and slot(p) == s and WORK in tags(p)]
         return dict(action="recover", drafts=[summary(p) for p in owned])
     available = [i for i in active if i not in occupied]
-    queue = sorted((p for p in prs if draft_job(p)), key=lambda p: (priority(p), p["number"]))
+    queue = sorted((p for p in prs if draft_job(p)), key=order)
     assigned = {}
     for p in queue:
         if not available:
@@ -345,11 +352,11 @@ def plan(prs, s, active=SLOTS):
             tasks.append((0, priority(p), p["number"], "verify", p))
         if REVIEW in tags(p) and reviewer(p, active) == s:
             tasks.append((1, priority(p), p["number"], "review", p))
-    # Let an idle worker race an unstarted urgent task. The branch CAS arbitrates.
+    # Let a free worker race an unstarted urgent task. The branch CAS arbitrates.
     if not job and queue and priority(queue[0]) == 0:
         job = queue[0]
     # Reserve implementation capacity when every lane has reviews. The last
-    # eligible lanes can still drain reviews, and idle lanes need not wait.
+    # eligible lanes can still drain reviews, and free slots investigate the repository.
     ranked = [i for i, p in assigned.items() if priority(p) < 3]
     reserve = max(1, len(active) - len(occupied) - 2)
     if job and (not tasks or priority(job) == 0 or s in ranked[:reserve]):
@@ -357,7 +364,7 @@ def plan(prs, s, active=SLOTS):
     if tasks:
         _, _, _, kind, p = min(tasks)
         return dict(action=kind, **summary(p))
-    return {"action": "idle"}
+    return {"action": "discover"}
 
 
 def require_text(value, name, limit=8000):
@@ -494,21 +501,35 @@ class Factory:
         owner = self.repo.split("/")[0]
         return next(self.pages("/pulls", head=f"{owner}:{branch}", state="all"), None)
 
-    def seed(self, branch, key):
+    def seed(self, branch, key, expected=None):
         # A stable ref makes an interrupted create retryable from another session.
         refs = self.api("/git/matching-refs/heads/" + branch)
         if any(x["ref"] == f"refs/heads/{branch}" for x in refs):
             tip = self.api("/commits/" + branch)
             check(tip["commit"]["message"] == f"Draft {key} [pr-factory]",
                   "unexpected pre-existing branch")
+            if expected:
+                check(tip.get("parents") and tip["parents"][0]["sha"] == expected,
+                      "interrupted discovery branch has a different base; inspect it")
             return
         base = self.api("/commits/" + quote(self.base, safe=""))
+        check(not expected or expected == base["sha"], "default branch moved; recheck finding")
         commit = self.api("/git/commits", "POST", dict(
             message=f"Draft {key} [pr-factory]", parents=[base["sha"]],
             tree=base["commit"]["tree"]["sha"]))
         self.api("/git/refs", "POST", dict(ref=f"refs/heads/{branch}", sha=commit["sha"]))
 
-    def draft(self, spec):
+    def propose(self, s, step, sha, spec):
+        check(s in self.active, "slot is not active")
+        check(isinstance(spec, dict) and "event" not in spec, "expected a discovery finding")
+        check(isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha),
+              "expected a full commit SHA")
+        source = dict(area=discovery.focus(s, step)[0], sha=sha,
+                      evidence=require_text(spec.get("evidence"), "evidence", 3000),
+                      impact=require_text(spec.get("impact"), "impact", 1000))
+        return self.draft(spec, source)
+
+    def draft(self, spec, source=None):
         check(isinstance(spec, dict), "expected JSON object")
         key = spec.get("key")
         check(isinstance(key, str) and KEY.fullmatch(key), "invalid request key")
@@ -533,6 +554,10 @@ class Factory:
         check("\n" not in title and "\r" not in title, "single-line title required")
         branch = PREFIX + key
         pr = self.by_branch(branch)
+        if source and pr and self.managed(pr):
+            # Discoveries sharing a key converge even when workers use different prose.
+            # Repeated observation alone is never evidence of a new regression.
+            return dict(created=False, duplicate=True, **summary(pr))
         previous = None
         # Each recurrence is anchored to the last closed PR. Retrying the same
         # occurrence always resolves to the same branch, including after a crash.
@@ -550,9 +575,13 @@ class Factory:
         if not pr:
             for dep in depends:
                 self.api(f"/pulls/{dep}")
-            self.seed(branch, branch[len(PREFIX):])
+            self.seed(branch, branch[len(PREFIX):], source["sha"] if source else None)
             body = (f"<!-- pr-factory deps={','.join(map(str, depends))} -->\n"
-                    f"## Goal\n\n{goal}\n\n## Acceptance criteria\n\n{done}\n")
+                    + ("<!-- pr-factory discovery -->\n" if source else "")
+                    + f"## Goal\n\n{goal}\n\n## Acceptance criteria\n\n{done}\n")
+            if source:
+                body += (f"\n## Discovery evidence\n\n{source['area']} at `{source['sha']}`\n\n"
+                         f"{source['evidence']}\n\n## Impact\n\n{source['impact']}\n")
             if event:
                 body += f"\n<!-- pr-factory event {event} -->\n"
             if previous:
@@ -572,7 +601,7 @@ class Factory:
         if MARK not in tags(pr):
             check(pr["state"] == "open" and pr["draft"], "existing PR already closed or ready")
             self.api(f"/issues/{n}/assignees", "POST", {"assignees": [self.me]})
-            # One lane for minor work, even when there are many idle slots.
+            # One lane for minor work, even when there are many free slots.
             selected = 5 if rank == "P3" else load_slot(self.opens())
             labels = [MARK, rank, f"slot:{selected}"]
             if ask or "\n## Open question\n" in pr["body"]:
@@ -652,51 +681,46 @@ class Factory:
                 result[n] = bool((rows.get(f"p{n}") or {}).get("merged"))
         return result
 
-    def next(self, s, wait):
+    def next(self, s, step=0):
         check(s in self.active, "slot is not active")
-        deadline = time.monotonic() + wait
-        first = True
-        inspected = set()
-        while True:
-            prs = self.opens()
-            # One dependency lookup per number per poll, shared by all drafts.
-            merged = self.dependency_snapshot(prs)
-            for i, p in enumerate(prs):
-                if not p["draft"] or not slot(p) or tags(p) & {WORK, BLOCK, ASK} or not deps(p):
-                    continue
-                if all(merged[n] for n in deps(p)):
-                    if DEP in tags(p) and delegate(p, self.active) == s:
-                        current = self.get(p["number"])
-                        if deps(current) == deps(p) and DEP in tags(current):
-                            self.labels(p["number"], remove=[DEP])
-                            prs[i] = self.get(p["number"])
-                    continue
-                prs[i] = dict(p, labels=p["labels"] + [{"name": DEP}])
-            if first or deadline <= time.monotonic():
-                prs.extend(self.pending(s))
-            notices = []
-            for i, p in enumerate(prs):
-                if not p["draft"] and slot(p) and delegate(p, self.active) == s:
-                    token = (p["number"], head(p), p["state"], frozenset(tags(p)))
-                    if token in inspected:
-                        continue
-                    inspected.add(token)
-                    try:
-                        prs[i], warning = self.reconcile(p)
-                        if warning:
-                            notices.append(warning)
-                    except RateLimited:
-                        raise
-                    except (Error, OSError, subprocess.TimeoutExpired) as exc:
-                        notices.append(dict(number=p["number"], error=str(exc)[:300]))
-            job = plan(prs, s, self.active)
-            if notices:
-                job["attention"] = notices
-            remaining = deadline - time.monotonic()
-            if job["action"] != "idle" or notices or remaining <= 0:
-                return job
-            first = False
-            time.sleep(min(120 + 3 * s, remaining))
+        check(step >= 0, "expected nonnegative round")
+        prs = self.opens()
+        # One dependency lookup per number per poll, shared by all drafts.
+        merged = self.dependency_snapshot(prs)
+        for i, p in enumerate(prs):
+            if not p["draft"] or not slot(p) or tags(p) & {WORK, BLOCK, ASK} or not deps(p):
+                continue
+            if all(merged[n] for n in deps(p)):
+                if DEP in tags(p) and delegate(p, self.active) == s:
+                    current = self.get(p["number"])
+                    if deps(current) == deps(p) and DEP in tags(current):
+                        self.labels(p["number"], remove=[DEP])
+                        prs[i] = self.get(p["number"])
+                continue
+            prs[i] = dict(p, labels=p["labels"] + [{"name": DEP}])
+        prs.extend(self.pending(s))
+        notices = []
+        for i, p in enumerate(prs):
+            if not p["draft"] and slot(p) and delegate(p, self.active) == s:
+                try:
+                    prs[i], warning = self.reconcile(p)
+                    if warning:
+                        notices.append(warning)
+                except RateLimited:
+                    raise
+                except (Error, OSError, subprocess.TimeoutExpired) as exc:
+                    notices.append(dict(number=p["number"], error=str(exc)[:300]))
+        job = plan(prs, s, self.active)
+        if job["action"] == "discover":
+            sha = self.api("/commits/" + quote(self.base, safe=""))["sha"]
+            try:
+                git("cat-file", "-e", sha + "^{commit}")
+            except Error:
+                fetch("refs/heads/" + self.base)
+            job = discovery.brief(git, s, step, sha)
+        if notices:
+            job["attention"] = notices
+        return job
 
     def guard(self, n, s, expected, active=None):
         p = self.get(n)
@@ -731,15 +755,12 @@ class Factory:
         if priority(p) == 3:
             check(s == max(self.active) and not any(
                 q["draft"] and priority(q) == 3 and WORK in tags(q) for q in prs), "minor lane busy")
-        if owner != s:
-            check(plan(prs, s, self.active).get("number") == n or priority(p) == 0,
-                  "work is assigned to another live slot")
-        # A per-PR head update alone cannot exclude concurrent claims on other PRs.
-        if owner == s:
-            same = [q for q in prs if slot(q) == s and draft_job(q)]
-            if same:
-                first = min(same, key=lambda q: (priority(q), q["number"]))
-                check(first["number"] == n, "older or higher priority task in slot")
+        # A request can arrive after next, even on a provisional slot that
+        # is no longer live. Recompute the same cross-slot order before CAS.
+        chosen = plan(prs, s, self.active)
+        if priority(p) != 0 or owner == s:
+            check(chosen.get("action") == "implement" and chosen.get("number") == n,
+                  "assignment changed or higher priority work arrived; refresh")
         sha = self.advance(p, f"Claim #{n} for slot {s}")
         self.guard(n, owner, sha, False)
         check(s not in busy(self.opens()), "slot acquired by another worker")
@@ -992,11 +1013,11 @@ def args():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--repo", help="pin operations to the detected GitHub repository")
     sub = cli.add_subparsers(required=True, dest="cmd")
-    for name in ("target", "setup", "status", "start", "draft", "answer", "next", "claim",
+    for name in ("target", "setup", "status", "start", "draft", "answer", "next", "explore", "propose", "claim",
                  "checkout", "handoff", "ready", "dispatch", "review", "verify",
                  "rework", "scan", "show", "context", "feedback", "seen", "reconcile", "block", "unblock"):
         cmd = sub.add_parser(name)
-        if name in ("next", "claim", "handoff", "review", "verify", "ready", "rework"):
+        if name in ("next", "propose", "claim", "handoff", "review", "verify", "ready", "rework"):
             cmd.add_argument("--active", type=active_slots, default=SLOTS)
         if name == "setup":
             mode = cmd.add_mutually_exclusive_group()
@@ -1032,15 +1053,17 @@ def args():
             cmd.add_argument("number", type=int)
             cmd.add_argument("key")
             continue
-        if name != "next":
-            cmd.add_argument("number", type=int)
+        if name in ("next", "explore", "propose"):
+            cmd.add_argument("slot", type=int, choices=SLOTS)
+            cmd.add_argument("--round", type=int, default=0, help="discovery round for this worker", dest="step")
+            if name != "next":
+                cmd.add_argument("--sha", required=True, help="pinned default branch commit")
+            continue
+        cmd.add_argument("number", type=int)
         if name in ("answer", "show", "context", "reconcile", "block", "unblock"):
             continue
         if name != "dispatch":
             cmd.add_argument("slot", type=int, choices=SLOTS)
-        if name == "next":
-            cmd.add_argument("--wait", type=int, default=0)
-            continue
         cmd.add_argument("sha")
         if name == "handoff":
             cmd.add_argument("to", type=int, choices=SLOTS)
@@ -1057,6 +1080,9 @@ def main(a):
         check(a.repo is None, "target takes no --repo")
         return dict(repo=detect_repo())
     check(a.repo is not None, "pin --repo to the result of target")
+    if cmd == "explore":
+        origin(a.repo)
+        return discovery.brief(git, a.slot, a.step, a.sha)
     if cmd == "setup" and getattr(a, "offline", False):
         import setup_ci
         origin(a.repo)
@@ -1093,7 +1119,13 @@ def main(a):
                            "Use operator-only feedback. Never add review bot IDs.")
         vacant = [s for s in SLOTS if s not in running]
         return dict(repo=f.repo, actor=f.me, base=f.base, ci=mode, vacant=vacant,
+                    discovery_sha=current,
                     prompts=[f"PR-Factory worker {s} for {f.repo}. Use slot {s} only. "
+                             f"Acknowledge and begin read-only {discovery.focus(s, 0)[0]} discovery now "
+                             f"with PF explore {s} --sha {current} --round 0. "
+                             "After roster confirmation, loop through PF next, evidence-backed PF propose, "
+                             "implementation and review. Keep investigating across the repository even with "
+                             "no requests. Never wait for a task or return just because the queue is empty. "
                              f"Work in {target!r}. Use {mode}. Read {str(guide)!r}. "
                              f"Run the installed helper {str(helper)!r} from the target checkout. "
                              f"{feedback_policy} Do not spawn children." for s in vacant],
@@ -1114,8 +1146,9 @@ def main(a):
         p, warning = f.reconcile(f.get(a.number))
         return dict(pr=summary(p), attention=warning)
     if cmd == "next":
-        check(0 <= a.wait <= 1800, "wait range is 0..1800 seconds")
-        return f.next(a.slot, a.wait)
+        return f.next(a.slot, a.step)
+    if cmd == "propose":
+        return f.propose(a.slot, a.step, a.sha, json.load(sys.stdin))
     n = a.number
     if cmd == "show":
         return summary(f.get(n))

@@ -205,7 +205,7 @@ def failure_probes():
                 wide_reviews=len(wide["events"]), wide_runs=[x["url"] for x in wide["failed_runs"]])
 
 
-def idle(n, distinct=False):
+def discovery_cost(n, distinct=False):
     """Count helper REST calls, including Factory initialization. No network latency."""
     calls = Counter()
     prs = [dict(number=i+2, body="<!-- pr-factory deps=1 -->\n", draft=True, state="open",
@@ -225,17 +225,21 @@ def idle(n, distinct=False):
             return {"data": {"repository": {"p"+x: {"merged": False} for x in numbers}}}
         return {"user":{"login":t.ME}, t.BASE:dict(full_name=t.REPO, permissions={"push":True},
                 archived=False, default_branch="main"), t.BASE+"/issues":[],
-                t.BASE+"/pulls":prs, t.BASE+"/pulls/1":{"merged_at":None}}[route]
-    clock = [0]
-    def advance(dt):
-        clock[0] += dt
+                t.BASE+"/pulls":prs, t.BASE+"/pulls/1":{"merged_at":None},
+                t.BASE+"/commits/main":{"sha": "a" * 40}}[route]
+    def local(*args):
+        if args[0] == "ls-tree":
+            return "100644 blob " + "a"*40 + "\tapp.py\0"
+        assert args[0] == "cat-file"
+        return ""
     with patch.object(pf, "cloud", return_value=False), patch.object(pf, "request", get), patch.object(pf, "origin"), \
-            patch.object(pf.time, "monotonic", lambda: clock[0]), patch.object(pf.time, "sleep", advance):
+            patch.object(pf, "git", local), patch.object(pf, "time") as clock:
+        clock.sleep.side_effect = AssertionError
         for s in pf.SLOTS:
             f = pf.Factory(t.REPO)
-            assert f.next(s, 240)["action"] == "idle"
-    observe("polling", blocked=n, distinct=distinct, graphql=calls["graphql"], calls_four_minutes=sum(calls.values()),
-            calls_per_hour_if_repeated=15*sum(calls.values()))
+            assert f.next(s, 0)["action"] == "discover"
+    observe("discovery", blocked=n, distinct=distinct, graphql=calls["graphql"],
+            calls_per_five_decisions=sum(calls.values()))
 
 
 def cycles(rounds, cloud=False):
@@ -248,8 +252,18 @@ def cycles(rounds, cloud=False):
             return f.ready(*claim_and_edit(f, hub, job))
         with ThreadPoolExecutor(5) as pool:
             for cycle in range(rounds):
-                for i in range(5):
-                    f.draft(t.spec(5*cycle+i+1))
+                # Begin every round without a request. The fixture's check for
+                # a missing numbered output stands in for the worker's analysis.
+                briefs = list(pool.map(lambda s: f.next(s, cycle), pf.SLOTS))
+                assert all(b["action"] == "discover" and b["paths"] for b in briefs)
+                assert len({b["area"] for b in briefs}) == 5
+                for b in briefs:
+                    n = 5 * cycle + b["slot"]
+                    missing = f"change-{n}.txt"
+                    assert not pf.git("ls-tree", b["sha"], "--", missing)
+                    finding = t.spec(n, evidence=f"Missing {missing} in the tracked tree",
+                                     impact="The fixture cannot read this numbered output")
+                    assert f.propose(b["slot"], cycle, b["sha"], finding)["created"]
                 result = list(pool.map(one, pf.SLOTS))
                 for p in result:
                     pf.git("merge", "--squash", p["sha"])
@@ -269,10 +283,10 @@ def cycles(rounds, cloud=False):
             assert pf.git("--git-dir", remote, "show", f"main:change-{n}.txt") == str(n)
         final = actions(f)
         assert ready == reviews == len(hub.dispatches) == rounds * 5
-        assert final == ["idle"] * 5
+        assert final == ["discover"] * 5
         assert len(hub.transitions) == (ready if cloud else 0)
         observe("rounds", cloud=cloud, transitions=len(hub.transitions), rounds=rounds,
-                ready=ready, simulated_dispatches=len(hub.dispatches),
+                discoveries=5 * rounds, requests=0, ready=ready, simulated_dispatches=len(hub.dispatches),
                 verified_on_main=5 * rounds, reviews=reviews, final_actions=final)
 
 
@@ -282,8 +296,8 @@ if __name__ == "__main__":
     opt = parser.parse_args()
     failure_probes()
     for count in (0, 20, 50):
-        idle(count)
-    idle(50, distinct=True)
+        discovery_cost(count)
+    discovery_cost(50, distinct=True)
     if opt.rounds:
         cycles(opt.rounds)
         cycles(opt.rounds, cloud=True)

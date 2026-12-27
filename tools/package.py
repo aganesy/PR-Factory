@@ -14,12 +14,12 @@ MARKET = "aganesy"
 RELATIVE = "./plugins/pr-factory"
 TEMPLATES = tuple(f"assets/pr-factory-{name}.yml" for name in ("static", "hourly", "tests"))
 SKILL_FILES = ("LICENSE", "SKILL.md", "references/operations.md", "references/worker.md",
-               "scripts/pr.py", "scripts/monitor.py", "scripts/route.py", "scripts/setup_ci.py", "references/setup.md", *TEMPLATES)
+               "scripts/pr.py", "scripts/discovery.py", "scripts/monitor.py", "scripts/route.py", "scripts/setup_ci.py", "references/setup.md", *TEMPLATES)
 PORTABLE = ("plugin.json", "LICENSE", "README.md", "assets/icon.png",
             *("skills/pr-factory/" + f for f in SKILL_FILES))
 COMMANDS = {
     "setup": ("Audit CI costs and prepare a PR for repository setup", ""),
-    "start": ("Start up to five PR-Factory workers", "<scope>"),
+    "start": ("Start continuous repository discovery, draft PRs and implementation with up to five workers", ""),
     "request": ("Refine a request and create small draft PRs without starting workers", "<change>"),
     "answer": ("Answer an outstanding draft PR question", "<number> <answer>"),
     "status": ("Show assignments and worker status", ""),
