@@ -48,6 +48,9 @@ class RateLimited(Error):
     """Stop this invocation instead of automatically replaying writes."""
 
 
+class IncompleteWorktree(Error):
+    """Fetch saw an invalid HEAD while Git was registering a worktree."""
+
 
 def check(condition, message):
     if not condition:
@@ -115,10 +118,20 @@ def process_env(tool):
 
 
 def run(*args, cwd=None, data=None, timeout=120):
+    env = process_env(args[0])
+    if args[:2] == ("git", "fetch"):
+        env["LC_ALL"] = "C"  # Match Git's diagnostic independently of the user's locale.
     result = subprocess.run(args, cwd=cwd, input=data or "", capture_output=True,
                             encoding="utf-8", errors="replace", timeout=timeout,
-                            env=process_env(args[0]))
+                            env=env)
     if result.returncode:
+        # Classify before redaction. A branch named worktrees/.../HEAD or
+        # an authentication failure must never trigger the retry loop.
+        if args[:2] == ("git", "fetch"):
+            bad = re.search(r"^fatal: bad object (worktrees/[^/\r\n]+/HEAD)\r?$", result.stderr, re.M)
+            if bad:
+                path = "a worktree HEAD" if cloud() else bad[1]
+                raise IncompleteWorktree(f"git fetch failed: bad object at {path}")
         if args[:2] == ("gh", "api"):
             headers = result.stdout.partition("\n\n")[0]
             fields = {k.strip().lower(): v.strip() for k, _, v in
@@ -190,6 +203,17 @@ def git(*args, cwd=None):
         with worktree_guard(cwd, fetching=args[0] == "fetch"):
             return run("git", *args, cwd=cwd)
     return run("git", *args, cwd=cwd)
+
+
+def fetch(ref):
+    # External Git processes do not share the workers' worktree guard.
+    for delay in (0.1, 0.2, 0.4, 0.8, 1.6, None):
+        try:
+            return git("fetch", "--no-tags", "--no-write-fetch-head", "origin", ref)
+        except IncompleteWorktree:
+            if delay is None:
+                raise
+            time.sleep(delay)
 
 
 def detect_repo(cwd=None):
@@ -754,7 +778,7 @@ class Factory:
                 out.write("*\n")
         except FileExistsError:
             pass
-        git("fetch", "--no-tags", "--no-write-fetch-head", "origin", "refs/heads/" + branch)
+        fetch("refs/heads/" + branch)
         reused = folder.exists()
         if reused:
             def common(cwd):

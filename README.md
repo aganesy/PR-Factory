@@ -161,7 +161,7 @@ Up to five autonomous sessions share implementation, fixes, review and investiga
 3. Record targeted tests and head SHA, request review and mark Ready. CI and review run concurrently while the implementer moves on. The next live slot other than the implementer reviews. Keep review pending if no independent slot is available.
 4. Confirm an interrupted worker has exited. Preserve and push unsent changes and record remaining work before handoff. Retest a pushed Draft at the same SHA. After an interrupted Ready transition, clear stale work labels and reconcile CI and the final review.
 
-Claims use an empty commit based on the current head and a fast-forward update to detect competing claims on the same PR. The helper coordinates Git fetches with worktree registration and removal using short-lived OS locks. These locks store no assignment data. Label changes across separate PRs are not atomic. Avoid duplicate slots and reconcile ambiguous ownership against both PRs and worktrees.
+Claims use an empty commit based on the current head and a fast-forward update to detect competing claims on the same PR. The helper coordinates Git fetches with worktree registration and removal using short-lived OS locks. These locks store no assignment data. If another Git process exposes an incomplete worktree HEAD, checkout retries the fetch up to five times over 3.1 seconds. Authentication errors and missing branches fail immediately. Label changes across separate PRs are not atomic. Avoid duplicate slots and reconcile ambiguous ownership against both PRs and worktrees.
 
 | Example allocation | Implementation and fixes | Reviews | Daily analysis |
 | --- | ---: | ---: | ---: |

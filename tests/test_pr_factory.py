@@ -423,6 +423,53 @@ class Repository(unittest.TestCase):
         self.f.report(1, 1, h, "verify", "reproduced and resolved")
         self.assertEqual("idle", self.f.next(1, 0)["action"])
 
+    def test_fetch_waits_for_another_worktree_being_added(self):
+        a = self.f.draft(spec(1))
+        sha = self.f.claim(1, 1, a["sha"])["sha"]
+        pf.git("worktree", "add", "--detach", str(self.root / "adding"), "HEAD")
+        self.addCleanup(pf.git, "worktree", "remove", "--force", str(self.root / "adding"))
+        head = Path(".git/worktrees/adding/HEAD")
+        real = head.read_text()
+        head.write_text("0" * 40 + "\n")
+        with patch.object(pf, "time") as clock:
+            clock.sleep.side_effect = lambda _: head.write_text(real)
+            self.assertFalse(self.f.checkout(1, 1, sha)["reused"])
+        self.assertEqual(1, clock.sleep.call_count)
+        head.write_text("0" * 40 + "\n")
+        with patch.object(pf, "time") as clock, self.assertRaisesRegex(pf.Error, "worktrees/adding"):
+            pf.fetch("refs/heads/main")
+        self.assertEqual(5, clock.sleep.call_count)
+        with patch.object(pf, "time") as clock, self.assertRaises(pf.Error):
+            head.write_text(real)
+            pf.fetch("refs/heads/absent")
+        clock.sleep.assert_not_called()
+        with patch.object(pf.time, "sleep") as sleep, self.assertRaises(pf.Error):
+            pf.fetch("refs/heads/worktrees/nonexistent/HEAD")
+        sleep.assert_not_called()
+
+    def test_cloud_fetch_retries_before_error_redaction(self):
+        pf.git("worktree", "add", "--detach", str(self.root / "cloud-adding"), "HEAD")
+        self.addCleanup(pf.git, "worktree", "remove", "--force", str(self.root / "cloud-adding"))
+        head = Path(".git/worktrees/cloud-adding/HEAD")
+        real = head.read_text()
+        with patch.dict(os.environ, CLAUDE_CODE_REMOTE="true"), patch.object(pf.time, "sleep") as sleep:
+            head.write_text("0" * 40 + "\n")
+            sleep.side_effect = lambda _: head.write_text(real)
+            pf.fetch("refs/heads/main")
+            sleep.assert_called_once_with(0.1)
+            sleep.side_effect = None
+            sleep.reset_mock()
+            head.write_text("0" * 40 + "\n")
+            with self.assertRaises(pf.IncompleteWorktree) as failure:
+                pf.fetch("refs/heads/main")
+            self.assertNotIn("cloud-adding", str(failure.exception))
+            self.assertEqual(sleep.call_count, 5)
+            head.write_text(real)
+            sleep.reset_mock()
+            with self.assertRaises(pf.Error):
+                pf.fetch("refs/heads/worktrees/nonexistent/HEAD")
+            sleep.assert_not_called()
+
     def test_post_merge_comment_and_ci_failure(self):
         self.f.draft(spec(1))
         self.hub.merge(1)
