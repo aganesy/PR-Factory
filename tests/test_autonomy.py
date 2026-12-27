@@ -92,10 +92,29 @@ class Merging(unittest.TestCase):
             f.draft(t.spec(2))
             hub.pulls[2]["labels"] = [{"name": x} for x in (pf.MARK, "P2", "slot:1")]
             self.assertEqual(f.next(1)["action"], "merge")
-            job = f.next(1, refused=[1])
+            job = f.next(1, skip=[1])
             self.assertEqual((job["action"], job["number"]), ("implement", 2))
             self.assertNotIn("attention", job)
-            self.assertEqual(f.next(2, refused=[1])["action"], "review")
+            self.assertEqual(f.next(2)["action"], "review")
+            # A review or verification that cannot finish must not hold the slot either.
+            self.assertNotEqual(f.next(2, skip=[1])["action"], "review")
+            hub.pulls[1].update(merged_at="2026-01-01T00:00:00Z", state="closed")
+            hub.pulls[1]["labels"] = [{"name": x} for x in (pf.MARK, "P1", "slot:3", pf.VERIFY)]
+            self.assertEqual(f.next(3)["action"], "verify")
+            self.assertEqual(f.next(3, skip=[1])["action"], "discover")
+            self.assertIn(pf.VERIFY, pf.tags(hub.get(1)))
+
+    def test_claim_honors_a_skipped_review(self):
+        prs = [dict(number=1, draft=False, state="open", title="", html_url="", head=dict(sha="a", ref="pr-factory/x"), body="",
+                    labels=[{"name": x} for x in (pf.MARK, "P1", "slot:1", pf.REVIEW)]),
+               *[dict(number=n, draft=True, state="open", title="", html_url="", head=dict(sha="a", ref="pr-factory/x"), body="",
+                      labels=[{"name": x} for x in (pf.MARK, "P2", f"slot:{s}")])
+                 for n, s in ((2, 1), (3, 2), (4, 3), (5, 4))]]
+        s = pf.reviewer(prs[0], pf.SLOTS)
+        live = (1, s)
+        first = pf.plan(prs, s, live)
+        self.assertEqual((first["action"], first["number"]), ("review", 1))
+        self.assertEqual("implement", pf.plan(prs, s, live, skip=[1])["action"])
 
     def test_only_complete_current_evidence_merges(self):
         with fixture() as (f, hub):

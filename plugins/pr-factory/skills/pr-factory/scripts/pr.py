@@ -329,7 +329,7 @@ def delegate(p, active):
     return slot(p) if slot(p) in active else active[(p["number"] - 1) % len(active)]
 
 
-def plan(prs, s, active=SLOTS):
+def plan(prs, s, active=SLOTS, skip=()):
     """Keep the highest priority implementation runnable even with a review backlog."""
     check(s in active, "worker is not active")
     occupied = busy(prs)
@@ -358,7 +358,7 @@ def plan(prs, s, active=SLOTS):
     job = assigned.get(s)
     tasks = []
     for p in prs:
-        if p["draft"] or not slot(p) or priority(p) is None:
+        if p["draft"] or not slot(p) or priority(p) is None or p["number"] in skip:
             continue
         if VERIFY in tags(p) and p.get("merged_at") and delegate(p, active) == s:
             tasks.append((0, priority(p), p["number"], "verify", p))
@@ -847,7 +847,7 @@ class Factory:
                 result[n] = bool((rows.get(f"p{n}") or {}).get("merged"))
         return result
 
-    def next(self, s, step=0, refused=()):
+    def next(self, s, step=0, skip=()):
         check(s in self.active, "slot is not active")
         check(step >= 0, "expected nonnegative round")
         prs = self.opens()
@@ -873,7 +873,7 @@ class Factory:
                     prs[i] = p
                     # Standard CI merges by itself where the variable allows it.
                     # Otherwise the owner merges once the checks have passed.
-                    if (p["number"] not in refused and p["state"] == "open"
+                    if (p["number"] not in skip and p["state"] == "open"
                             and not p["draft"] and not tags(p) & MERGE_HOLDS
                             and (DISPATCH not in tags(p) or warning and warning["ci"] == "check merge")):
                         warning = self.mergeable(p)
@@ -887,7 +887,7 @@ class Factory:
                     raise
                 except (Error, OSError, subprocess.TimeoutExpired) as exc:
                     notices.append(dict(number=p["number"], error=str(exc)[:300]))
-        job = dict(green, action="merge") if green else plan(prs, s, self.active)
+        job = dict(green, action="merge") if green else plan(prs, s, self.active, skip)
         if job["action"] == "discover":
             sha = self.api("/commits/" + quote(self.base, safe=""))["sha"]
             try:
@@ -926,7 +926,7 @@ class Factory:
         self.api("/git/refs/heads/" + branch, "PATCH", dict(sha=child["sha"], force=False))
         return child["sha"]
 
-    def claim(self, n, s, expected):
+    def claim(self, n, s, expected, skip=()):
         check(s in self.active, "slot is not active")
         p = self.get(n)
         owner = slot(p)
@@ -939,7 +939,7 @@ class Factory:
                 q["draft"] and priority(q) == 3 and WORK in tags(q) for q in prs), "minor lane busy")
         # A request can arrive after next, even on a provisional slot that
         # is no longer live. Recompute the same cross-slot order before CAS.
-        chosen = plan(prs, s, self.active)
+        chosen = plan(prs, s, self.active, skip)
         if priority(p) != 0 or owner == s:
             check(chosen.get("action") == "implement" and chosen.get("number") == n,
                   "assignment changed or higher priority work arrived; refresh")
@@ -1235,13 +1235,13 @@ def args():
             cmd.add_argument("number", type=int)
             cmd.add_argument("key")
             continue
+        if name in ("next", "claim"):
+            cmd.add_argument("--skip", "--refused", action="append", type=int, default=[],
+                             help="PR whose merge, review or verification cannot finish now (repeatable)")
         if name in ("next", "explore", "propose"):
             cmd.add_argument("slot", type=int, choices=SLOTS)
             cmd.add_argument("--round", type=int, default=0, help="discovery round for this worker", dest="step")
-            if name == "next":
-                cmd.add_argument("--refused", action="append", type=int, default=[],
-                                 help="PR whose merge the host refused; select other work (repeatable)")
-            else:
+            if name != "next":
                 cmd.add_argument("--sha", required=True, help="pinned default branch commit")
             continue
         cmd.add_argument("number", type=int)
@@ -1341,7 +1341,7 @@ def main(a):
         p, warning = f.reconcile(f.get(a.number))
         return dict(pr=summary(p), attention=warning)
     if cmd == "next":
-        return f.next(a.slot, a.step, a.refused)
+        return f.next(a.slot, a.step, a.skip)
     if cmd == "propose":
         return f.propose(a.slot, a.step, a.sha, json.load(sys.stdin))
     n = a.number
@@ -1356,7 +1356,9 @@ def main(a):
     if cmd == "dispatch":
         return f.dispatch(n, a.sha)
     params = n, a.slot, a.sha
-    if cmd in ("claim", "checkout", "rework"):
+    if cmd == "claim":
+        return f.claim(*params, getattr(a, "skip", ()))
+    if cmd in ("checkout", "rework"):
         return getattr(f, cmd)(*params)
     if cmd == "merge":
         return f.merge(*params, a.method)
