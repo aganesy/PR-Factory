@@ -14,7 +14,7 @@ Keep all runtime files in the [self-contained skill](../plugins/pr-factory/skill
 | [commands](../plugins/pr-factory/commands/) | Claude Code command wrappers |
 | [examples](../examples/) | GitHub Actions templates synchronized into the skill's `assets/` |
 
-The same skill coordinates Claude Code agents or Codex subagents. The launcher resolves absolute paths to its installed guides and helpers. Never substitute files from a PR.
+Both clients use [independent sessions](../plugins/pr-factory/skills/pr-factory/references/sessions.md). Each workspace resolves its own trusted installation. Keep the scripts and guides identical in all sessions. Stop the previous run before upgrading and repeat setup to review the static workflow and create the refusal label. Never substitute files from a PR.
 
 ## Direct installation
 

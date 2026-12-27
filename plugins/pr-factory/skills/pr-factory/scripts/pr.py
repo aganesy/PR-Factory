@@ -8,9 +8,11 @@ import json
 import os
 import re
 import secrets
+import sessions
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from urllib.parse import quote, urlencode
@@ -398,10 +400,15 @@ class Factory:
               and not info["archived"], "expected a writable repository")
         self.authentication = "Claude cloud" if cloud() else "stored GitHub CLI login"
         self.active = SLOTS
+        self.ticket = None
         self.landed = set()  # Merged dependencies never change.
         self.info = info
         self.base = info["default_branch"]
         self.workflow_url = "/actions/workflows/" + WORKFLOW
+
+    def confirm_session(self):
+        if self.ticket:
+            check(tuple(sessions.check_in(self, self.ticket)) == self.active, "roster changed; refresh")
 
     def api(self, suffix, method="GET", payload=None):
         return request(f"repos/{self.repo}{suffix}", method, payload)
@@ -576,6 +583,7 @@ class Factory:
         key = spec.get("key")
         check(isinstance(key, str) and KEY.fullmatch(key), "invalid request key")
         check(not key.startswith("setup-"), "reserved setup branch")
+        check(PREFIX + key != sessions.BRANCH, "reserved session branch")
         title = require_text(spec.get("title"), "title", 180)
         goal = require_text(spec.get("goal"), "goal")
         done = require_text(spec.get("done"), "done")
@@ -823,6 +831,7 @@ class Factory:
               and current.get("mergeable_state") not in ("blocked", "behind"),
               "PR changed or is on hold; refresh")
         # GitHub rejects the request if the head has moved since the checks.
+        self.confirm_session()
         answer = self.api(f"/pulls/{n}/merge", "PUT", dict(sha=sha, merge_method=method))
         check(answer.get("merged"), "merge not confirmed; reconcile the PR")
         return dict(merged=True, commit=answer["sha"], **summary(self.get(n)))
@@ -959,6 +968,7 @@ class Factory:
         if priority(p) != 0 or owner == s:
             check(chosen.get("action") == "implement" and chosen.get("number") == n,
                   "assignment changed or higher priority work arrived; refresh")
+        self.confirm_session()
         sha = self.advance(p, f"Claim #{n} for slot {s}")
         self.guard(n, owner, sha, False)
         check(s not in busy(self.opens()), "slot acquired by another worker")
@@ -1041,21 +1051,13 @@ class Factory:
                   "expected committed file changes after claim")
         check(not git("status", "--porcelain", cwd=folder), "commit intended changes first")
         check(isinstance(tests, list) and tests, "supply affected and added tests as argv lists")
-        commands = []
-        env = process_env("test")
-        for argv in tests:
-            check(isinstance(argv, list) and argv and all(isinstance(x, str) for x in argv),
-                  "each test is an argv array")
-            # Use only commands approved by the operator. No PR text or eval.
-            print(f"Running {argv[0]}", file=sys.stderr)
-            result = subprocess.run(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL,
-                                    stdout=sys.stderr, timeout=3600)
-            check(result.returncode == 0, "local test failed; keep draft")
-            commands.append(argv[0])
+        with tempfile.TemporaryDirectory(prefix=f"pf-{s}-{n}-") as temp:
+            commands = self.test_commands(tests, folder, s, n, temp)
         check(git("rev-parse", "HEAD", cwd=folder) == local
               and not git("status", "--porcelain", cwd=folder), "worktree changed during tests")
         self.guard(n, s, sha, True)
         self.exclusive(n, s, priority(p))
+        self.confirm_session()
         if local != sha:
             git("push", "origin", f"{local}:refs/heads/{p['head']['ref']}", cwd=folder)
             self.settle(n, sha)
@@ -1065,6 +1067,7 @@ class Factory:
                      f"Implementation slot {s} · Review slot {reviewer(p, self.active) or 'awaiting another worker'}")
         self.labels(n, add=[REVIEW, DISPATCH] if dispatch else [REVIEW])
         self.guard(n, s, local, True)
+        self.confirm_session()
         self.set_draft(n, False)
         if cloud():
             self.confirm_transition(n, local, False)
@@ -1072,6 +1075,24 @@ class Factory:
         if dispatch:
             return self.dispatch(n, local)
         return dict(ci="check repository CI; not dispatched by this command", **summary(self.get(n)))
+
+    @staticmethod
+    def test_commands(tests, folder, s, n, temp):
+        commands = []
+        env = process_env("test")
+        env.update(TMPDIR=temp, TEMP=temp, TMP=temp, PR_FACTORY_SLOT=str(s), PR_FACTORY_PR=str(n),
+                   OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
+                   CARGO_BUILD_JOBS="1", GOMAXPROCS="1", RAYON_NUM_THREADS="1")
+        for argv in tests:
+            check(isinstance(argv, list) and argv and all(isinstance(x, str) for x in argv),
+                  "each test is an argv array")
+            # Use only commands approved by the operator. No PR text or eval.
+            print(f"Running {argv[0]}", file=sys.stderr)
+            result = subprocess.run(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=sys.stderr, timeout=3600)
+            check(result.returncode == 0, "local test failed; keep draft")
+            commands.append(argv[0])
+        return commands
 
     def context(self, n):
         p = self.get(n)
@@ -1209,9 +1230,18 @@ class Factory:
 
 def args():
     cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--worker", help="bind calls to an activated PR-Factory session ticket")
     cli.add_argument("--repo", help="pin operations to the detected GitHub repository")
     sub = cli.add_subparsers(required=True, dest="cmd")
-    for name in ("target", "setup", "status", "start", "draft", "answer", "next", "explore", "propose", "claim",
+    sub.add_parser("join").add_argument("ticket")
+    ctl = sub.add_parser("sessions")
+    ctl.add_argument("number", type=int)
+    action = ctl.add_mutually_exclusive_group()
+    action.add_argument("--activate", type=active_slots)
+    action.add_argument("--retire", type=int, choices=SLOTS)
+    action.add_argument("--stop", action="store_true")
+    ctl.add_argument("--stopped", action="store_true")
+    for name in ("target", "setup", "status", "start", "launch", "draft", "answer", "next", "explore", "propose", "claim",
                  "checkout", "handoff", "ready", "merge", "refuse", "decide", "dispatch", "review", "verify",
                  "rework", "scan", "show", "context", "feedback", "seen", "reconcile", "block", "unblock"):
         cmd = sub.add_parser(name)
@@ -1224,11 +1254,18 @@ def args():
             cmd.add_argument("--existing", action="store_true", help="adapt custom workflows without copying templates")
             cmd.add_argument("--daily-prs", type=int, default=100)
             continue
-        if name in ("start", "scan", "feedback"):
+        if name in ("start", "launch", "scan", "feedback"):
             cmd.add_argument("--review-bot-id", action="append", type=int, default=[],
                              help="numeric GitHub bot ID explicitly approved at launch (repeatable)")
-        if name == "start":
-            cmd.add_argument("--running", type=active_slots, default=())
+        if name in ("start", "launch"):
+            cmd.add_argument("--sessions", choices=sessions.HOSTS, required=name == "launch")
+            cmd.add_argument("--restriction", default="", help="operator scope restrictions for all workers")
+            cmd.add_argument("--env-id", help="approved Codex Cloud environment ID")
+            if name == "launch":
+                cmd.add_argument("run", type=int)
+                cmd.add_argument("slot", type=int, choices=SLOTS)
+            else:
+                cmd.add_argument("--running", type=active_slots, default=())
             cmd.add_argument("--checked-sha", required=True, help="default SHA from the reviewed setup audit")
             cmd.add_argument("--existing", action="store_true", help="verified custom CI")
             continue
@@ -1296,10 +1333,26 @@ def main(a):
                     **setup_ci.inventory(git, sha, a.daily_prs))
     f = Factory(a.repo)
     f.active = getattr(a, "active", SLOTS)
+    if cmd == "sessions":
+        check(not getattr(a, "worker", None), "launcher only")
+        return sessions.control(f, a)
+    if cmd == "join":
+        check(not getattr(a, "worker", None), "use the original ticket to join")
+        return dict(active=sessions.check_in(f, a.ticket, join=True))
+    if getattr(a, "worker", None):
+        check(cmd not in ("start", "launch", "setup", "handoff"), "launcher only")
+        _, worker_slot, _, _ = sessions.ticket_parts(a.worker)
+        check(getattr(a, "slot", worker_slot) == worker_slot, "wrong session slot")
+        f.ticket = a.worker
+        f.active = tuple(sessions.check_in(f, f.ticket))
+        if cmd in ("scan", "feedback"):
+            sessions.check_bots(f, f.ticket, a.review_bot_id)
+    elif cmd in ("next", "claim", "merge", "propose", "ready"):
+        check(not sessions.opened(f), "use the active worker ticket for this run")
     if cmd == "setup":
         import setup_ci
         return setup_ci.setup(f, a, git, run, LABELS)
-    if cmd == "start":
+    if cmd in ("start", "launch"):
         import setup_ci
         check(not setup_ci.pending(f, launch=True), "finish the open setup PR before launching workers")
         current = f.api("/commits/" + quote(f.base, safe=""))["sha"]
@@ -1327,22 +1380,35 @@ def main(a):
         feedback_policy = (f"Use only {bot_flags} for scan and feedback." if bot_flags else
                            "Use operator-only feedback. Never add review bot IDs.")
         vacant = [s for s in SLOTS if s not in running]
+        backend = getattr(a, "sessions", None)
+        location = ("Work at the root of your own target checkout. Resolve references/worker.md and "
+                    "scripts/pr.py from the trusted installation in this session. "
+                    if backend else f"Work in {target!r}. Read {str(guide)!r}. "
+                    f"Run PF as python3 {command} --repo {f.repo} from the target checkout. ")
+        def prompt(s):
+            return (f"PR-Factory worker {s} for {f.repo}. Use slot {s} only. "
+                    f"Acknowledge and begin read-only {discovery.focus(s, 0)[0]} discovery now "
+                    f"with PF explore {s} --sha {current} --round 0. "
+                    "After roster confirmation, loop through PF next, evidence-backed PF propose, "
+                    "implementation, review and PF merge. Never ask the user, request approval or "
+                    "wait for a decision. Take the recommended option and record it. Keep investigating "
+                    "even with no requests. Never wait for a task or return because the queue is empty. "
+                    f"{location}Use {mode}. {feedback_policy} Never start subagents or other sessions.")
+        progress = [summary(p) for p in f.opens() if WORK in tags(p)]
+        if backend:
+            check(not running, "inspect the live session Draft instead of opening a second run")
+            env = sessions.client_env(process_env("client"))
+            sessions.preflight(backend, a.env_id, git, f.base, current, env)
+            if cmd == "launch":
+                return sessions.submit(f, a, git, prompt(a.slot), current, env)
+            run_number = sessions.create(f, current, a)
+            return dict(repo=f.repo, actor=f.me, base=f.base, ci=mode, run=run_number, backend=backend,
+                        discovery_sha=current, permissions=host, vacant=vacant, in_progress=progress)
         return dict(repo=f.repo, actor=f.me, base=f.base, ci=mode, vacant=vacant,
-                    discovery_sha=current, permissions=host,
-                    prompts=[f"PR-Factory worker {s} for {f.repo}. Use slot {s} only. "
-                             f"Acknowledge and begin read-only {discovery.focus(s, 0)[0]} discovery now "
-                             f"with PF explore {s} --sha {current} --round 0. "
-                             "After roster confirmation, loop through PF next, evidence-backed PF propose, "
-                             "implementation, review and PF merge. Never ask the user, request approval or "
-                             "wait for a decision. Take the recommended option and record it. Keep investigating across the repository even with "
-                             "no requests. Never wait for a task or return just because the queue is empty. "
-                             f"Work in {target!r}. Use {mode}. Read {str(guide)!r}. "
-                             f"Run PF as python3 {command} --repo {f.repo} from the target checkout, "
-                             "one command per call. "
-                             f"{feedback_policy} Do not spawn children." for s in vacant],
-                    in_progress=[summary(p) for p in f.opens() if WORK in tags(p)])
+                    discovery_sha=current, permissions=host, prompts=[prompt(s) for s in vacant],
+                    in_progress=progress, preview=True, open_sessions=sessions.opened(f))
     if cmd == "status":
-        return f.status()
+        return dict(f.status(), open_sessions=sessions.opened(f))
     if cmd == "draft":
         return f.draft(json.load(sys.stdin))
     if cmd == "scan":
@@ -1357,7 +1423,7 @@ def main(a):
         p, warning = f.reconcile(f.get(a.number))
         return dict(pr=summary(p), attention=warning)
     if cmd == "next":
-        return f.next(a.slot, a.step, a.skip)
+        return dict(f.next(a.slot, a.step, a.skip), active=list(f.active))
     if cmd == "propose":
         return f.propose(a.slot, a.step, a.sha, json.load(sys.stdin))
     n = a.number
