@@ -50,7 +50,7 @@ python3 PR-Factory/install.py /path/to/project --claude-project --upgrade-from /
 python3 PR-Factory/install.py /path/to/project --claude-project --upgrade-from /tmp/pr-factory-old
 ```
 
-The installer refuses unexpected edits before writing, preserves unrelated files and never deletes retired files. Review the diff and restart the session after adoption. A bare `/pr-factory:start` authorizes continuous discovery and implementation. Verify setup and subscription capacity first.
+The installer refuses unexpected edits before writing, preserves unrelated files and never deletes retired files. Review the diff and restart the session after adoption. A bare `/pr-factory:start` authorizes continuous discovery, implementation and merging. Verify setup and subscription capacity first.
 
 ## Generate and validate packages
 

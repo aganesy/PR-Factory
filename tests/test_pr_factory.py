@@ -45,6 +45,8 @@ class GitHub:
         self.runs = []
         self.events = []
         self.transitions = []
+        self.checks, self.statuses, self.merges, self.jobs = [], [], [], {}
+        self.ready_at = "2026-01-01T00:00:00Z"
 
     def bare(self, *args):
         return git("--git-dir", str(self.remote), *args)
@@ -76,6 +78,10 @@ class GitHub:
             branch = path.split("/heads/")[1]
             return [{"ref": x} for x in self.bare("for-each-ref", "--format=%(refname)",
                                                   "refs/heads/" + branch).splitlines()]
+        if path.startswith("/commits/") and path.endswith("/check-runs"):
+            return {"check_runs": self.checks}
+        if path.startswith("/commits/") and path.endswith("/status"):
+            return {"statuses": self.statuses}
         if path.startswith("/commits/") or path.startswith("/git/commits/"):
             ref = path.split("commits/")[1]
             sha = self.bare("rev-parse", ref)
@@ -102,6 +108,7 @@ class GitHub:
                 user={"login": ME}, base={"ref": data["base"]}, state="open", labels=[],
                 head={"ref": data["head"], "repo": {"full_name": REPO}},
                 draft=data["draft"], merged_at=None, changed_files=0,
+                mergeable=True, mergeable_state="clean",
                 html_url=f"https://github.com/{REPO}/pull/{n}")
             return self.get(n)
         if path in ("/pulls", "/issues"):
@@ -124,6 +131,16 @@ class GitHub:
             return
         if path in ("/issues/comments", "/pulls/comments"):
             return self.events if path == "/issues/comments" else []
+        if path.startswith("/actions/runs/") and path.endswith("/jobs"):
+            run_id = int(path.split("/")[3])
+            assert filters["filter"] == ["latest"]
+            run = next(r for r in self.runs if r["id"] == run_id)
+            jobs = self.jobs.get(run_id, [dict(run_id=run_id, head_sha=run["head_sha"],
+                                               status=run["status"], conclusion=run["conclusion"])])
+            offset = (int(filters["page"][0]) - 1) * 100
+            return {"jobs": jobs[offset:offset + 100]}
+        if path == "/actions/runs" and "head_sha" in filters:
+            return {"workflow_runs": [r for r in self.runs if r["head_sha"] == filters["head_sha"][0]]}
         if path == "/actions/runs":
             return {"workflow_runs": [{"conclusion": "failure", "name": "nightly",
                                        "html_url": "run", "head_sha": "a" * 40}]}
@@ -133,6 +150,12 @@ class GitHub:
         if parts[0] == "pulls" and len(parts) == 2:
             return p
         action = parts[2]
+        if action == "merge":
+            assert method == "PUT" and p["state"] == "open" and not p["draft"]
+            assert data["sha"] == p["head"]["sha"]
+            self.merges.append((n, data["merge_method"]))
+            self.merge(n)
+            return dict(merged=True, sha="c" * 40)
         if action == "ccr":
             assert pf.cloud() and method == "POST" and parts[0] == "pulls"
             assert parts[3] in ("convert_to_draft", "ready_for_review")
@@ -160,7 +183,7 @@ class GitHub:
         elif action == "reviews":
             return []
         elif action == "events":
-            return [{"event": "ready_for_review", "id": i} for i in [12, 24]]
+            return [{"event": "ready_for_review", "id": i, "created_at": self.ready_at} for i in [12, 24]]
         else:
             raise AssertionError((path, method))
 

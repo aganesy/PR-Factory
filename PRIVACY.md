@@ -5,7 +5,7 @@ PR-Factory is an open-source developer tool distributed by [aganesy](https://git
 ## Data used during operation
 
 - Your AI host can process your prompts, repository content, code changes, test output and GitHub discussions as part of a session. Its own settings and terms apply.
-- An explicit `start` authorizes ongoing repository analysis and GitHub changes through PRs even with an empty backlog. Workers inspect tracked files, test behavior and publish verified findings, evidence and proposed changes on PRs. Use `stop` in the launcher to end the run.
+- An explicit `start` authorizes ongoing repository analysis, GitHub changes through PRs and their merge into the default branch even with an empty backlog. Workers inspect tracked files, test behavior and publish verified findings, evidence and proposed changes on PRs. Use `stop` in the launcher to end the run.
 - Git and the authenticated GitHub CLI read repository metadata, account names, Git history, pull requests, comments, reviews and workflow runs. Operations you request can send code, commit identities, descriptions, assignees, labels and verification notes to GitHub. An explicit setup request can create labels and propose GitHub Actions changes in a Draft PR. Changing project instructions requires a separate routing opt-in.
 - The local helper reads GitHub feedback to identify events and detect edits. By default, workers see only identifiers for external reports. Explicitly authorized GitHub review bots can supply report text to the AI host for selected events.
 - Your repository's visibility controls who can see those records. Public pull requests, commits and discussions can be read by anyone. Never include credentials, private customer data or sensitive logs in requests or reports.

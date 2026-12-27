@@ -35,8 +35,8 @@ Select **pr-factory** in your host, then provide an operation.
 
 - `setup` audits CI/CD, repository rules and execution costs, prepares labels and opens a draft PR with verified configuration changes when needed. Recheck setup after merge.
 - `request <change>` opens focused draft PRs in the launcher or another conversation while workers continue.
-- `start` needs no task. It authorizes repository-wide discovery and ongoing implementation through PRs. Workers return to local investigation when nothing is actionable. Continuous analysis uses subscription quota.
-- `answer <number> <text>` resolves an intake question.
+- `start` needs no task. It authorizes repository-wide discovery, implementation and merging through PRs until you stop it. Workers never ask for approval. They take the recommended option and record it on the PR. Workers return to local investigation when nothing is actionable. Continuous analysis uses subscription quota.
+- `answer <number> <text>` resolves a question you left open during intake.
 - `status` shows work. `stop` stops the workers in their original host.
 - `route` separately opts in to appending intake instructions to `AGENTS.md` and `CLAUDE.md`. Installation and setup leave those files alone.
 
@@ -46,6 +46,6 @@ In Claude Code, use `/pr-factory:request` and `/pr-factory:start` for the two ma
 
 Workers receive only identifiers for third-party feedback by default. To enable automated review reports from a specific GitHub bot, provide its numeric user ID explicitly at launch. Verify findings against the code before acting.
 
-Environment-only access tokens are not forwarded, except to gh in Claude Code cloud sessions, where the session supplies them. The helper uses Git and gh to update branches, labels, assignees, comments and pull requests. Project test commands execute locally under your account. Use a trusted checkout. The plugin has no remote service, embedded credentials, automatic hooks or separate task database. The setup PR separates static, hourly and full tests. External settings, mandatory checks and automatic merging depend on repository permissions and owner approval.
+Environment-only access tokens are not forwarded, except to gh in Claude Code cloud sessions, where the session supplies them. The helper uses Git and gh to update branches, labels, assignees, comments and pull requests. Project test commands execute locally under your account. Use a trusted checkout. The plugin has no remote service, embedded credentials, automatic hooks or separate task database. The setup PR separates static, hourly and full tests. External settings, mandatory checks and permission to merge depend on the repository. A merge can trigger your existing deployment.
 
 [Setup, CI and operational limits](https://github.com/aganesy/PR-Factory#readme) · [Privacy](https://github.com/aganesy/PR-Factory/blob/main/PRIVACY.md) · [MIT license](LICENSE)
