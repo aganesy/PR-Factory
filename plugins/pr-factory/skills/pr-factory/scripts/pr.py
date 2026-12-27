@@ -130,6 +130,17 @@ def git(*args, cwd=None):
     return run("git", *args, cwd=cwd)
 
 
+def fetch(ref):
+    # While another worker runs "git worktree add", that worktree's HEAD is briefly null and fetch rejects it.
+    for delay in (0.1, 0.2, 0.4, 0.8, 1.6, None):
+        try:
+            return git("fetch", "--no-tags", "--no-write-fetch-head", "origin", ref)
+        except Error as exc:
+            if delay is None or not re.search(r"\bworktrees/[^/\s]+/HEAD\b", str(exc)):
+                raise
+            time.sleep(delay)
+
+
 def detect_repo(cwd=None):
     root = Path(git("rev-parse", "--show-toplevel", cwd=cwd)).resolve()
     check(Path(cwd or ".").resolve() == root, "run from the checkout root")
@@ -656,7 +667,7 @@ class Factory:
                 out.write("*\n")
         except FileExistsError:
             pass
-        git("fetch", "--no-tags", "--no-write-fetch-head", "origin", "refs/heads/" + branch)
+        fetch("refs/heads/" + branch)
         reused = folder.exists()
         if reused:
             def common(cwd):
