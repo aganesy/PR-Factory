@@ -44,6 +44,7 @@ class GitHub:
         self.dispatches = []
         self.runs = []
         self.events = []
+        self.transitions = []
 
     def bare(self, *args):
         return git("--git-dir", str(self.remote), *args)
@@ -130,6 +131,13 @@ class GitHub:
         if parts[0] == "pulls" and len(parts) == 2:
             return p
         action = parts[2]
+        if action == "ccr":
+            assert pf.cloud() and method == "POST" and parts[0] == "pulls"
+            assert parts[3] in ("convert_to_draft", "ready_for_review")
+            assert p["draft"] == (parts[3] == "ready_for_review")
+            self.transitions.append((n, parts[3]))
+            p["draft"] = parts[3] == "convert_to_draft"
+            return
         if action == "assignees":
             p["assignees"] = [{"login": u} for u in data["assignees"]]
         elif action == "labels":

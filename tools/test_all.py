@@ -1,4 +1,4 @@
-"""Run every discovered test and the full offline 5 x 20 exercise before release."""
+"""Run every discovered test and both offline 5 x 20 exercises before release."""
 from pathlib import Path
 import os
 import subprocess

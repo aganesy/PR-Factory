@@ -23,6 +23,12 @@ codex plugin marketplace add aganesy/PR-Factory
 codex plugin add pr-factory@aganesy
 ```
 
+### Claude Code cloud sessions
+
+Add this marketplace to your Claude account and open a new session with the project attached. A checked-in skill and seven Claude commands are another option. See the [project installer and upgrade guide](https://github.com/aganesy/PR-Factory/blob/main/docs/distribution.md#claude-project-installation). Keep one installed copy current.
+
+In cloud sessions the helper uses REST for dependencies and host-specific Draft/Ready operations. It verifies the actual head and state before proceeding. If the transition route is unavailable, reconcile the PR and resume locally. For a read-only diagnosis, request a setup audit.
+
 ## Usage
 
 Select **pr-factory** in your host, then provide an operation.

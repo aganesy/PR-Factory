@@ -8,6 +8,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
+import os
 import re
 from pathlib import Path
 import sys
@@ -33,6 +34,7 @@ def fixture():
         real_run = pf.run
         def run(*args, **kwargs):
             if args[:3] == ("gh", "pr", "ready"):
+                assert not pf.cloud(), "gh pr requires GraphQL"
                 with case.hub.lock:
                     case.hub.pulls[int(args[3])]["draft"] = "--undo" in args
                 return ""
@@ -236,9 +238,9 @@ def idle(n, distinct=False):
             calls_per_hour_if_repeated=15*sum(calls.values()))
 
 
-def cycles(rounds):
+def cycles(rounds, cloud=False):
     # Same 5 simulated workers; 5 independent numbers per round. No model or Actions.
-    with fixture() as (f, hub):
+    with fixture() as (f, hub), patch.dict(os.environ, CLAUDE_CODE_REMOTE="true" if cloud else ""):
         ready = reviews = 0
         def one(s):
             job = f.next(s, 0)
@@ -268,7 +270,9 @@ def cycles(rounds):
         final = actions(f)
         assert ready == reviews == len(hub.dispatches) == rounds * 5
         assert final == ["idle"] * 5
-        observe("rounds", rounds=rounds, ready=ready, simulated_dispatches=len(hub.dispatches),
+        assert len(hub.transitions) == (ready if cloud else 0)
+        observe("rounds", cloud=cloud, transitions=len(hub.transitions), rounds=rounds,
+                ready=ready, simulated_dispatches=len(hub.dispatches),
                 verified_on_main=5 * rounds, reviews=reviews, final_actions=final)
 
 
@@ -282,3 +286,4 @@ if __name__ == "__main__":
     idle(50, distinct=True)
     if opt.rounds:
         cycles(opt.rounds)
+        cycles(opt.rounds, cloud=True)

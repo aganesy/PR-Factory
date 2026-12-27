@@ -30,6 +30,26 @@ Windows can use `py -3`. The installer copies files into `.agents/skills/pr-fact
 
 The installer reuses identical files. A differing skill file or a conflicting requested routing block stops installation before any write. Preserve local changes before updating manually.
 
+## Claude project installation
+
+For a repository that needs the skill and all seven Claude commands in every checkout, use a trusted PR-Factory release outside the project. Review the file list, then install and commit only the intended paths.
+
+```bash
+python3 PR-Factory/install.py /path/to/project --claude-project --dry-run
+python3 PR-Factory/install.py /path/to/project --claude-project
+```
+
+This writes `.claude/skills/pr-factory/` and `.claude/commands/pr-factory/`. It leaves Codex, project instructions, labels and workflows unchanged. It does not run setup. Use one installation method in a session to avoid duplicate commands.
+
+For a vendored update, extract the previous trusted `pr-factory-skill-<version>.zip` outside the target and pass that extracted directory as `--upgrade-from`. The directory must contain the old `SKILL.md` at its root. For example, with the previous archive extracted under `/tmp/pr-factory-old` and a checkout of the new release, run
+
+```bash
+python3 PR-Factory/install.py /path/to/project --claude-project --upgrade-from /tmp/pr-factory-old --dry-run
+python3 PR-Factory/install.py /path/to/project --claude-project --upgrade-from /tmp/pr-factory-old
+```
+
+The installer compares each differing skill file with the prior copy before writing. It refuses unexpected edits and differing command wrappers, preserves unrelated files and never deletes retired files. Review the resulting diff and restart the session after adoption.
+
 ## Generate and validate packages
 
 Codex reads [plugin.json](../plugins/pr-factory/plugin.json). [tools/package.py](../tools/package.py) derives the Claude Code manifest and both catalogs from it. Its `COMMANDS` table defines the Claude Code commands.
@@ -80,7 +100,7 @@ PR-Factory has no resident service, embedded credentials, private telemetry or p
 
 Bump `version` in `plugins/pr-factory/plugin.json` to a new `X.Y.Z`. Run `python3 tools/package.py --sync` and commit the generated catalogs and manifest together. [Release PR-Factory](../.github/workflows/release.yml) runs when the manifest changes on `main`. A push with an unchanged version skips publication. To release an unpublished version manually, select `main` under **Run workflow** in [Actions](https://github.com/aganesy/PR-Factory/actions/workflows/release.yml). Ordinary PRs do not trigger publication.
 
-1. The read-only job checks out the event SHA. `python3 tools/test_all.py` runs all tests and a 20-round simulation with five parallel workers. Missing, skipped, failed and expected-failure tests block publication. Verification needs Git, Bash, jq, PyYAML, sha256sum and cmp.
+1. The read-only job checks out the event SHA. `python3 tools/test_all.py` runs all tests and two 20-round simulations with five parallel workers, one per transport mode. Missing, skipped, failed and expected-failure tests block publication. Verification needs Git, Bash, jq, PyYAML, sha256sum and cmp.
 2. Build three ZIPs from that checkout and generate `SHA256SUMS`. The write-enabled job runs only on success and verifies artifacts from the same run. It checks the main SHA and refuses existing tags or version rollback.
 3. Publish `vX.Y.Z`, the ZIPs and `SHA256SUMS` on GitHub Releases, then fast-forward `stable`. This leaves downstream CI/CD unchanged. The default branch may contain work in progress. Use release assets or `stable` for a tested revision.
 

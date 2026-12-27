@@ -263,5 +263,6 @@ def setup(f, a, git, run, labels):
         return prepare(git, base, folder, commands, a.existing)
     names = {x["name"] for x in f.pages("/labels")}
     return dict(repo=f.repo, actor=f.me, base=f.base, sha=base, open_setup=pending(f),
+                authentication=f.authentication,
                 missing_labels=sorted(set(labels) - names), settings=settings(f),
                 **inventory(git, base, a.daily_prs))
