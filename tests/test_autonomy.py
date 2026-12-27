@@ -117,6 +117,66 @@ class Merging(unittest.TestCase):
                             f.merge(1, 1, sha)
             self.assertEqual(hub.merges, [])
 
+    def test_a_successful_workflow_must_have_executed_a_job_on_this_head(self):
+        with fixture() as (f, hub):
+            sha = self.ready(f, hub)
+            hub.runs = [run(sha)]
+            job = dict(run_id=1, head_sha=sha, status="completed", conclusion="success")
+            skipped = dict(job, conclusion="skipped")
+            for jobs in ([], [skipped], [dict(job, head_sha="b"*40)], [dict(job, run_id=2)],
+                         [dict(job, conclusion="neutral")]):
+                with self.subTest(jobs=jobs):
+                    hub.jobs[1] = jobs
+                    self.assertNotEqual(f.next(1)["action"], "merge")
+                    with self.assertRaisesRegex(pf.Error, "no CI evidence"):
+                        f.merge(1, 1, sha)
+            self.assertFalse(hub.merges)
+            hub.jobs[1] = [skipped] * 100 + [job]
+            self.assertTrue(f.merge(1, 1, sha)["merged"])
+
+    def test_old_static_success_cannot_be_reused_with_an_unrelated_green_run(self):
+        with fixture() as (f, hub):
+            sha = f.ready(*claim_and_edit(f, hub, f.draft(t.spec(1))))["sha"]
+            hub.runs = [run(sha)]
+            hub.statuses = [dict(context=pf.STATIC, state="success", updated_at="2025-12-31T23:59:00Z")]
+            with self.assertRaisesRegex(pf.Error, "pending"):
+                f.merge(1, 1, sha)
+            self.assertFalse(hub.merges)
+
+    def test_hold_assignment_or_ready_cycle_changes_during_ci_queries(self):
+        for change in (pf.BLOCK, pf.ASK, pf.DEP, pf.WORK, pf.DISPATCH, "slot", "cycle"):
+            with self.subTest(change=change), fixture() as (f, hub):
+                sha = self.ready(f, hub)
+                hub.runs = [run(sha)]
+                real = f.api
+                changed = False
+                def race(path, *args):
+                    nonlocal changed
+                    if path == "":
+                        changed = True
+                        if change == "slot":
+                            f.labels(1, add=["slot:2"], remove=["slot:1"])
+                        elif change != "cycle":
+                            f.labels(1, add=[change])
+                    answer = real(path, *args)
+                    if changed and change == "cycle" and path.startswith("/issues/1/events?"):
+                        answer.append(dict(event="ready_for_review", id=25, created_at=hub.ready_at))
+                    return answer
+                with patch.object(f, "api", race), self.assertRaisesRegex(pf.Error, "changed"):
+                    f.merge(1, 1, sha)
+                self.assertFalse(hub.merges)
+
+    def test_no_enabled_merge_method_does_not_send_a_merge(self):
+        with fixture() as (f, hub):
+            sha = self.ready(f, hub)
+            hub.runs = [run(sha)]
+            real = f.api
+            off = dict(allow_squash_merge=False, allow_rebase_merge=False, allow_merge_commit=False)
+            with patch.object(f, "api", lambda path, *a: off if path == "" else real(path, *a)):
+                with self.assertRaisesRegex(pf.Error, "no enabled merge method"):
+                    f.merge(1, 1, sha)
+            self.assertFalse(hub.merges)
+
     def test_checks_that_have_not_appeared_yet_are_awaited(self):
         with fixture() as (f, hub):
             sha = self.ready(f, hub)

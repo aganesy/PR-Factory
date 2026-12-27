@@ -27,6 +27,7 @@ DEP = "dependency:pending"
 WATCH = "review:watch"
 DISPATCH = "ci:dispatch"
 STATIC = "pr-factory/static"
+MERGE_HOLDS = {BLOCK, ASK, DEP, WORK}
 LABELS = {
     MARK: "116329", WORK: "0969da", ASK: "fbca04", BLOCK: "b60205",
     DEP: "d4c5f9", WATCH: "bfdadc", DISPATCH: "5319e7",
@@ -692,16 +693,20 @@ class Factory:
         self.labels(n, remove=[ASK])
         return dict(decision=url, **summary(self.get(n)))
 
+    def latest_ready(self, n):
+        events = (x for x in self.pages(f"/issues/{n}/events") if x["event"] == "ready_for_review")
+        return max(events, key=lambda event: event["id"], default=None)
+
     def gate(self, p):
         """Judge the CI evidence for the exact head since the latest Ready event."""
         n, sha = p["number"], head(p)
+        ready = self.latest_ready(n)
         def result(ci, *names):
-            return dict(ci=ci, checks=sorted(set(names)), **summary(p))
-        ready = [x for x in self.pages(f"/issues/{n}/events") if x["event"] == "ready_for_review"]
+            return dict(ci=ci, checks=sorted(set(names)), ready_id=ready and ready["id"], **summary(p))
         if not ready:
             return result("pending", "Ready event")
-        since = monitor.epoch(ready[-1]["created_at"])
-        failed, waiting, passed = [], [], []
+        since = monitor.epoch(ready["created_at"])
+        failed, waiting, passed, candidates = [], [], [], []
         def judge(name, status, conclusion):
             if status != "completed":
                 waiting.append(name)
@@ -725,9 +730,10 @@ class Factory:
         for run in latest.values():
             judge(run["name"], run["status"], run["conclusion"])
             # Only these events run project CI. A skipped or older run proves nothing.
-            if (run["conclusion"] == "success" and run["event"] in ("pull_request", "push")
+            if (run["head_sha"] == sha and run["conclusion"] == "success"
+                    and run["event"] in ("pull_request", "push")
                     and monitor.epoch(run["created_at"]) >= since):
-                passed.append(run["name"])
+                candidates.append(run)
         latest = {}
         for item in collection(f"/commits/{sha}/check-runs", "check_runs"):
             key = item["app"]["slug"], item["name"]
@@ -735,24 +741,32 @@ class Factory:
                 latest[key] = item
         for item in latest.values():
             judge(item["name"], item["status"], item["conclusion"])
-        static = False
         for item in collection(f"/commits/{sha}/status", "statuses"):
             pending = item["state"] == "pending"
             judge(item["context"], "pending" if pending else "completed", item["state"])
-            if item["context"] == STATIC and item["state"] == "success":
-                static = True
-                if monitor.epoch(item["updated_at"]) >= since:
-                    passed.append(STATIC)
+            if (item["context"] == STATIC and item["state"] == "success"
+                    and monitor.epoch(item["updated_at"]) >= since):
+                passed.append(STATIC)
         if failed:
             return result("failed", *failed)
         # GitHub creates the runs of a Ready event with a delay.
-        if waiting or time.time() - since < 60 or DISPATCH in tags(p) and not static:
+        if waiting or time.time() - since < 60 or (DISPATCH in tags(p) and STATIC not in passed):
             return result("pending", *waiting)
+        # A successful Actions workflow can contain only skipped jobs.
+        # Fetch job details only when needed to establish positive evidence.
+        if not passed:
+            for run in candidates:
+                jobs = collection(f"/actions/runs/{run['id']}/jobs", "jobs", filter="latest")
+                if any(job["run_id"] == run["id"] and job["head_sha"] == sha
+                       and job["status"] == "completed" and job["conclusion"] == "success"
+                       for job in jobs):
+                    passed.append(run["name"])
+                    break
         return result("green", *passed) if passed else result("no CI evidence")
 
     def mergeable(self, p):
         p = self.get(p["number"])
-        if p["state"] != "open" or p["draft"]:
+        if p["state"] != "open" or p["draft"] or tags(p) & MERGE_HOLDS:
             return None
         verdict = self.gate(p)
         if verdict["ci"] == "green":
@@ -770,15 +784,27 @@ class Factory:
               "expected your assigned Ready PR at this head")
         if p.get("merged_at"):
             return dict(merged=True, **summary(p))
-        check(p["state"] == "open" and not tags(p) & {BLOCK, ASK, WORK}, "PR is closed or on hold")
+        check(p["state"] == "open" and not tags(p) & MERGE_HOLDS, "PR is closed or on hold")
         verdict = self.mergeable(p)
         check(verdict and verdict["sha"] == sha and verdict["ci"] == "green",
               "not mergeable: " + (verdict or {"ci": "PR changed"})["ci"])
         info = self.api("")
         allowed = [m for m, key in (("squash", "allow_squash_merge"), ("merge", "allow_merge_commit"),
                                     ("rebase", "allow_rebase_merge")) if info.get(key, True)]
+        check(allowed, "repository has no enabled merge method")
         method = method or allowed[0]
         check(method in allowed, "repository does not allow this merge method")
+        # The merge endpoint pins only the SHA. Recheck holds, assignment and
+        # Ready cycle after the CI queries, even when the head has not moved.
+        ready = self.latest_ready(n)
+        check(ready and ready["id"] == verdict["ready_id"], "Ready event changed; refresh")
+        current = self.get(n)
+        check(current["state"] == "open" and not current["draft"] and head(current) == sha
+              and delegate(current, self.active) == s and not tags(current) & MERGE_HOLDS
+              and (DISPATCH in tags(current)) == (DISPATCH in tags(p))
+              and current.get("mergeable") is True
+              and current.get("mergeable_state") not in ("blocked", "behind"),
+              "PR changed or is on hold; refresh")
         # GitHub rejects the request if the head has moved since the checks.
         answer = self.api(f"/pulls/{n}/merge", "PUT", dict(sha=sha, merge_method=method))
         check(answer.get("merged"), "merge not confirmed; reconcile the PR")
@@ -846,7 +872,7 @@ class Factory:
                     prs[i] = p
                     # Standard CI merges by itself where the variable allows it.
                     # Otherwise the owner merges once the checks have passed.
-                    if (p["state"] == "open" and not p["draft"] and not tags(p) & {BLOCK, ASK, WORK}
+                    if (p["state"] == "open" and not p["draft"] and not tags(p) & MERGE_HOLDS
                             and (DISPATCH not in tags(p) or warning and warning["ci"] == "check merge")):
                         warning = self.mergeable(p)
                         if warning and warning["ci"] == "green":
@@ -1075,9 +1101,8 @@ class Factory:
         p = self.get(n)
         check(not p["draft"] and p["state"] == "open" and head(p) == sha,
               "expected current ready head")
-        events = [x for x in self.pages(f"/issues/{n}/events") if x["event"] == "ready_for_review"]
-        check(events, "no Ready event yet; retry dispatch")
-        event = events[-1]
+        event = self.latest_ready(n)
+        check(event, "no Ready event yet; retry dispatch")
         ready = str(event["id"])
         marker = f"<!-- pr-factory dispatch {sha} {ready} "
         title = f"PF static #{n} @ {sha} ready {ready}"

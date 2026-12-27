@@ -145,13 +145,13 @@ flowchart TD
 
 The [worker loop](plugins/pr-factory/skills/pr-factory/references/worker.md) chooses recovery, implementation, verification, review or discovery. If work is blocked, pending CI or exhausted, the helper immediately returns a discovery assignment with the default branch SHA, a question and a rotating sample of tracked paths. The AI reads the code, follows related paths and verifies the observation. File names alone do not establish a defect.
 
-Workers open one Draft per independent finding with evidence, impact and a concrete acceptance check. They reuse existing work and mark decisions requiring input with `needs-input`. A clean pass advances to the next investigation without an empty PR. During longer investigations the helper can rotate offline and refresh GitHub at a natural boundary about every two minutes. A busy queue still gets discovery alongside regular tasks and the daily deep review. No extra scheduled workflows, local task database or API polling loop are required.
+Workers open one Draft per independent finding with evidence, impact and a concrete acceptance check. They reuse existing work and record autonomous decisions, reasons and rejected alternatives on the Draft. A clean pass advances to the next investigation without an empty PR. During longer investigations the helper can rotate offline and refresh GitHub at a natural boundary about every two minutes. A busy queue still gets discovery alongside regular tasks and the daily deep review. No extra scheduled workflows, local task database or API polling loop are required.
 
 ### Intake in the launcher or another session
 
 The launcher or a separate conversation follows the [same intake procedure](plugins/pr-factory/skills/pr-factory/references/operations.md) while workers continue. Check existing code, tests and related PRs before Grilling. Ask one design question at a time. For a form restoration request, the first question might be whether drafts should sync across devices.
 
-Create Drafts for settled changes. Record unresolved questions on the relevant PR with `needs-input`. Reuse an existing PR when the change overlaps and return confirmed GitHub URLs and open questions.
+Create Drafts for settled changes. Use `needs-input` only when the user explicitly requests a hold during intake. Reuse an existing PR when the change overlaps and return confirmed GitHub URLs and open questions.
 
 | Draft field | Example |
 | --- | --- |
@@ -228,7 +228,7 @@ The standard configuration excludes Draft events and branch pushes from PR CI. T
 
 A trusted workflow tests the specified SHA without write access or production secrets in the code job. A separate job reports commit status. Skipped, stale or earlier Ready results cannot authorize a merge.
 
-Workers merge with `PF merge`, also in projects with their own CI. The helper requires a success since the latest Ready event, from a GitHub Actions run or the `pr-factory/static` status, and nothing failed or running on the same SHA. GitHub then merges only that SHA. Branch rules still apply. Success reported only by an external service does not count as evidence. With `PR_FACTORY_AUTO_MERGE=true` the standard workflow merges by itself under the same conditions. Merges made with the workflow token do not start other push workflows, so prefer worker merges if deployment depends on them.
+Workers merge with `PF merge`, also in projects with their own CI. The helper checks the current head since its latest Ready event. Standard CI requires a fresh `pr-factory/static` success. Custom CI can also qualify with a successful push or pull request workflow that ran at least one successful job on that head. A workflow with only skipped jobs cannot qualify. Failed or running checks prevent a worker merge. GitHub then merges only that SHA. Branch rules still apply. Success reported only by an external service does not count as evidence. With `PR_FACTORY_AUTO_MERGE=true`, the standard workflow can merge directly after its own static checks and GitHub branch protections pass. It does not run the worker’s cross-workflow checks. Merges made with the workflow token do not start other push workflows, so prefer worker merges if deployment depends on them.
 
 ### Scheduled tests and release
 

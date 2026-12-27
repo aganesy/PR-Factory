@@ -45,7 +45,7 @@ class GitHub:
         self.runs = []
         self.events = []
         self.transitions = []
-        self.checks, self.statuses, self.merges = [], [], []
+        self.checks, self.statuses, self.merges, self.jobs = [], [], [], {}
         self.ready_at = "2026-01-01T00:00:00Z"
 
     def bare(self, *args):
@@ -131,6 +131,14 @@ class GitHub:
             return
         if path in ("/issues/comments", "/pulls/comments"):
             return self.events if path == "/issues/comments" else []
+        if path.startswith("/actions/runs/") and path.endswith("/jobs"):
+            run_id = int(path.split("/")[3])
+            assert filters["filter"] == ["latest"]
+            run = next(r for r in self.runs if r["id"] == run_id)
+            jobs = self.jobs.get(run_id, [dict(run_id=run_id, head_sha=run["head_sha"],
+                                               status=run["status"], conclusion=run["conclusion"])])
+            offset = (int(filters["page"][0]) - 1) * 100
+            return {"jobs": jobs[offset:offset + 100]}
         if path == "/actions/runs" and "head_sha" in filters:
             return {"workflow_runs": [r for r in self.runs if r["head_sha"] == filters["head_sha"][0]]}
         if path == "/actions/runs":
