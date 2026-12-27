@@ -11,8 +11,10 @@ END = "<!-- /pr-factory:route -->"
 
 def repository(path):
     root = path.resolve()
-    keys = ("PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "TEMP", "TMP", "LANG")
-    env = {key: value for key in keys if (value := os.getenv(key)) is not None}
+    settings = dict(PATH=os.getenv("PATH"), HOME=os.getenv("HOME"),
+                    USERPROFILE=os.getenv("USERPROFILE"), SYSTEMROOT=os.getenv("SYSTEMROOT"),
+                    TEMP=os.getenv("TEMP"), TMP=os.getenv("TMP"), LANG=os.getenv("LANG"))
+    env = {name: value for name, value in settings.items() if value is not None}
     top = subprocess.check_output(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
                                   env=env, text=True).strip()
     if Path(top).resolve() != root:

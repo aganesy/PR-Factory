@@ -55,18 +55,50 @@ def check(condition, message):
 
 def process_env(tool):
     """Pass only the platform settings this subprocess needs. No bulk copy."""
-    keys = ("PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT",
-            "COMSPEC", "PATHEXT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL",
-            "LC_CTYPE", "XDG_CONFIG_HOME", "SSL_CERT_FILE")
+    # Keep names literal so the complete set of possible reads is inspectable.
+    values = {
+        "PATH": os.getenv("PATH"),
+        "HOME": os.getenv("HOME"),
+        "USERPROFILE": os.getenv("USERPROFILE"),
+        "APPDATA": os.getenv("APPDATA"),
+        "LOCALAPPDATA": os.getenv("LOCALAPPDATA"),
+        "SYSTEMROOT": os.getenv("SYSTEMROOT"),
+        "COMSPEC": os.getenv("COMSPEC"),
+        "PATHEXT": os.getenv("PATHEXT"),
+        "WINDIR": os.getenv("WINDIR"),
+        "TEMP": os.getenv("TEMP"),
+        "TMP": os.getenv("TMP"),
+        "TMPDIR": os.getenv("TMPDIR"),
+        "LANG": os.getenv("LANG"),
+        "LC_ALL": os.getenv("LC_ALL"),
+        "LC_CTYPE": os.getenv("LC_CTYPE"),
+        "XDG_CONFIG_HOME": os.getenv("XDG_CONFIG_HOME"),
+        "SSL_CERT_FILE": os.getenv("SSL_CERT_FILE"),
+    }
     if tool == "git":
-        keys += ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
-                 "GIT_COMMITTER_EMAIL", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
-                 "GIT_SSL_CAINFO", "SSH_AUTH_SOCK")
+        values.update(
+            GIT_AUTHOR_NAME=os.getenv("GIT_AUTHOR_NAME"),
+            GIT_AUTHOR_EMAIL=os.getenv("GIT_AUTHOR_EMAIL"),
+            GIT_COMMITTER_NAME=os.getenv("GIT_COMMITTER_NAME"),
+            GIT_COMMITTER_EMAIL=os.getenv("GIT_COMMITTER_EMAIL"),
+            GIT_CONFIG_GLOBAL=os.getenv("GIT_CONFIG_GLOBAL"),
+            GIT_CONFIG_NOSYSTEM=os.getenv("GIT_CONFIG_NOSYSTEM"),
+            GIT_SSL_CAINFO=os.getenv("GIT_SSL_CAINFO"),
+            SSH_AUTH_SOCK=os.getenv("SSH_AUTH_SOCK"),
+        )
     elif tool == "gh":
-        keys += ("GH_CONFIG_DIR", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+        values.update(
+            GH_CONFIG_DIR=os.getenv("GH_CONFIG_DIR"),
+            XDG_RUNTIME_DIR=os.getenv("XDG_RUNTIME_DIR"),
+            DBUS_SESSION_BUS_ADDRESS=os.getenv("DBUS_SESSION_BUS_ADDRESS"),
+        )
     elif tool == "test":
-        keys += ("VIRTUAL_ENV", "JAVA_HOME", "GOROOT", "CARGO_HOME", "RUSTUP_HOME")
-    env = {key: value for key in keys if (value := os.getenv(key)) is not None}
+        values.update(
+            VIRTUAL_ENV=os.getenv("VIRTUAL_ENV"), JAVA_HOME=os.getenv("JAVA_HOME"),
+            GOROOT=os.getenv("GOROOT"), CARGO_HOME=os.getenv("CARGO_HOME"),
+            RUSTUP_HOME=os.getenv("RUSTUP_HOME"),
+        )
+    env = {name: value for name, value in values.items() if value is not None}
     env.update(GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
     return env
 
@@ -105,9 +137,11 @@ def detect_repo(cwd=None):
     for flags in ((), ("--push",)):
         urls = git("remote", "get-url", *flags, "--all", "origin", cwd=cwd).splitlines()
         check(len(urls) == 1, "expected one origin for fetch and push")
-        match = re.fullmatch(
-            r"(?:https://github[.]com/|git@github[.]com:|ssh://git@github[.]com/)"
-            r"([A-Za-z0-9-]+)/([\w.-]+?)(?:\.git)?/?", urls[0], re.ASCII | re.I)
+        prefixes = ("https://github.com/", "git@github.com:", "ssh://git@github.com/")
+        base = next((x for x in prefixes if urls[0].isascii() and urls[0].lower().startswith(x)), None)
+        check(base, "expected a GitHub.com origin")
+        match = re.fullmatch(r"([A-Za-z0-9-]+)/([\w.-]+?)(?:\.git)?/?",
+                             urls[0][len(base):], re.ASCII | re.I)
         check(match and match[2] not in (".", ".."), "expected a GitHub.com origin")
         names.append(f"{match[1]}/{match[2]}")
     check(names[0].lower() == names[1].lower(), "origin fetch and push differ")

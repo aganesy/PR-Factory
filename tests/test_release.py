@@ -1,4 +1,5 @@
 """Exercise the actual release steps with local Git and a recording gh stub."""
+import ast
 import hashlib
 import json
 import os
@@ -28,6 +29,14 @@ class Gate(unittest.TestCase):
                 test_all.require_complete(result)
         with self.assertRaises(SystemExit):
             test_all.require_complete(unittest.TestResult())
+
+    def test_no_dynamic_environment_reads(self):
+        for source in (package.SKILL / "scripts").glob("*.py"):
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "os":
+                    self.assertNotEqual(node.attr, "environ", source)
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "getenv":
+                    self.assertIsInstance(node.args[0], ast.Constant, source)
 
     def test_process_environment(self):
         with patch.dict(os.environ, {"PATH": "bin", "GH_TOKEN": "private", "SOME_SECRET": "x",
