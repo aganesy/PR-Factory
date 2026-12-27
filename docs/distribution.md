@@ -77,3 +77,19 @@ GitHubを配布元にするカタログです。各社の公式ディレクト�
 - [OpenAI のプラグイン構成とカタログ](https://developers.openai.com/plugins/build/plugins)
 - [Agent Plugins のマニフェスト](https://agent-plugins.org/schemas/1.0.0/plugin.schema.json)
 - [Skills CLI](https://github.com/vercel-labs/skills)
+
+## PR-Factory本体の公開
+
+配布する変更をまとめ、`plugins/pr-factory/plugin.json` の `version` を新しい `X.Y.Z` に上げます。`python3 tools/package.py --sync` で生成したカタログとマニフェストも同じコミットに含めます。[Release PR-Factory](../.github/workflows/release.yml) は `main` にバージョン変更が入ると起動します。同じ版の説明文変更だけでは公開しません。未公開の版は [Actions](https://github.com/aganesy/PR-Factory/actions/workflows/release.yml) の Run workflow で `main` を選んで実行できます。通常の開発PRでは本体の公開処理は行いません。
+
+1. 読み取り権限のジョブで起動時のSHAを取得します。`python3 tools/test_all.py` で全自動テストと5並列×20巡の動作試験を実行します。テスト失敗、未実行、スキップ、想定失敗も公開を止めます。試験にはGit、Bash、jq、PyYAML、sha256sum、cmpが必要です。
+2. 同じ作業ツリーからZIPを3種類生成してSHA256SUMSを付けます。書き込み権限のある公開ジョブは検証成功時だけ実行し、同じ実行の成果物とハッシュを照合します。既存タグの再利用、古い版への巻き戻し、検証中に進んだmainへの公開を防ぎます。
+3. GitHub Releasesで `vX.Y.Z` と3種類のZIP、SHA256SUMSを公開してから `stable` を早送りで更新します。導入先のCI/CD構成は変更しません。既定ブランチから直接導入すると開発中の変更も入るため、検証済みの版が必要な場合はリリース成果物か `stable` を指定してください。
+
+失敗時は実行ログと公開状況を確認します。公開前にmainが進んだ場合は最新のmainから手動で再実行します。公開済みのタグとファイルは上書きしません。公開後にstableの更新だけ失敗した場合はタグのSHAと配布物を確かめ、同じSHAまでstableを早送りしてください。
+
+### ディレクトリ
+
+- Anthropicはリポジトリ `aganesy/PR-Factory`、サブフォルダ `plugins/pr-factory`、追跡ブランチ `stable` を指定します。Pythonスクリプトを含むため、申請する組織のVerified資格を確認してください。
+- OpenAIへの申請は `pr-factory-portable-X.Y.Z.zip` を使います。ローカル環境が必要で、MCPサーバーは含みません。公式ディレクトリの審査と更新は公開ワークフローとは別に行います。
+- Skills CLIが参照するパスは `skills.sh.json` で定義しています。skills.shの検索結果への反映はサービス側の処理に依存します。

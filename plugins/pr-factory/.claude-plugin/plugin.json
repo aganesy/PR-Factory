@@ -1,6 +1,6 @@
 {
   "name": "pr-factory",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Coordinate up to five coding sessions through small GitHub draft pull requests, from intake to asynchronous review and verification.",
   "author": {
     "name": "aganesy",
@@ -16,5 +16,5 @@
     "code-review",
     "skills"
   ],
-  "icon": "./assets/icon.png"
+  "icon": "./.claude-plugin/icon.png"
 }

@@ -27,7 +27,7 @@ COMMANDS = {
     "route": ("Opt in to PR-Factory routing in AGENTS.md and CLAUDE.md", ""),
 }
 CLAUDE = (".claude-plugin/plugin.json", *(f"commands/{k}.md" for k in COMMANDS),
-          "assets/icon.png", "LICENSE", "README.md", *("skills/pr-factory/" + f for f in SKILL_FILES))
+          ".claude-plugin/icon.png", "LICENSE", "README.md", *("skills/pr-factory/" + f for f in SKILL_FILES))
 
 
 def require(value, message):
@@ -76,7 +76,8 @@ def generated():
         ROOT / ".agents/plugins/marketplace.json": encoded(codex),
         ROOT / "skills.sh.json": encoded({"$schema": "https://skills.sh/schemas/skills.sh.schema.json",
                                           "paths": [RELATIVE + "/skills"]}),
-        PLUGIN / ".claude-plugin/plugin.json": encoded(dict(identity, icon=interface["logo"])),
+        PLUGIN / ".claude-plugin/plugin.json": encoded(dict(identity, icon="./.claude-plugin/icon.png")),
+        PLUGIN / ".claude-plugin/icon.png": (PLUGIN / interface["logo"]).read_bytes(),
         PLUGIN / "LICENSE": license_text,
         SKILL / "LICENSE": license_text,
     }
@@ -87,7 +88,11 @@ def check():
     require(data["name"] == SKILL.name == PLUGIN.name, "plugin name mismatch")
     require(re.fullmatch(r"\d+\.\d+\.\d+", data["version"]), "expected x.y.z")
     require(data["license"] == "MIT", "unexpected license")
-    ui = data["extensions"]["com.openai"]["interface"]
+    extension = data["extensions"]["com.openai"]
+    require(extension.get("requires_local_executor") is True, "requires local Git and gh")
+    ui = extension["interface"]
+    require(ui.get("privacyPolicyURL") == data["repository"] + "/blob/main/PRIVACY.md"
+            and (ROOT / "PRIVACY.md").is_file(), "missing public privacy notice")
     for key in ("displayName", "shortDescription"):
         require(0 < len(ui[key]) <= 30, key)
     for key in ("logo", "composerIcon"):
@@ -99,7 +104,7 @@ def check():
         w, h = struct.unpack(">II", icon[16:24])
         require(512 <= w == h <= 2048, "invalid icon size")
     for p, content in generated().items():
-        require(p.is_file() and p.read_bytes().replace(b"\r\n", b"\n") == content,
+        require(p.is_file() and (p.read_bytes() if p.suffix == ".png" else p.read_bytes().replace(b"\r\n", b"\n")) == content,
                 f"out of sync: {p.relative_to(ROOT)} (run tools/package.py --sync)")
     expected = set(PORTABLE + CLAUDE)
     for rel in expected:

@@ -53,11 +53,28 @@ def check(condition, message):
         raise Error(message)
 
 
+def process_env(tool):
+    """Pass only the platform settings this subprocess needs. No bulk copy."""
+    keys = ("PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT",
+            "COMSPEC", "PATHEXT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL",
+            "LC_CTYPE", "XDG_CONFIG_HOME", "SSL_CERT_FILE")
+    if tool == "git":
+        keys += ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
+                 "GIT_COMMITTER_EMAIL", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
+                 "GIT_SSL_CAINFO", "SSH_AUTH_SOCK")
+    elif tool == "gh":
+        keys += ("GH_CONFIG_DIR", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+    elif tool == "test":
+        keys += ("VIRTUAL_ENV", "JAVA_HOME", "GOROOT", "CARGO_HOME", "RUSTUP_HOME")
+    env = {key: value for key in keys if (value := os.getenv(key)) is not None}
+    env.update(GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
+    return env
+
+
 def run(*args, cwd=None, data=None, timeout=120):
     result = subprocess.run(args, cwd=cwd, input=data or "", capture_output=True,
                             encoding="utf-8", errors="replace", timeout=timeout,
-                            env={**os.environ, "GIT_TERMINAL_PROMPT": "0",
-                                 "GH_PROMPT_DISABLED": "1"})
+                            env=process_env(args[0]))
     if result.returncode:
         if args[:2] == ("gh", "api"):
             headers = result.stdout.partition("\n\n")[0]
@@ -89,7 +106,7 @@ def detect_repo(cwd=None):
         urls = git("remote", "get-url", *flags, "--all", "origin", cwd=cwd).splitlines()
         check(len(urls) == 1, "expected one origin for fetch and push")
         match = re.fullmatch(
-            r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+            r"(?:https://github[.]com/|git@github[.]com:|ssh://git@github[.]com/)"
             r"([A-Za-z0-9-]+)/([\w.-]+?)(?:\.git)?/?", urls[0], re.ASCII | re.I)
         check(match and match[2] not in (".", ".."), "expected a GitHub.com origin")
         names.append(f"{match[1]}/{match[2]}")
@@ -650,10 +667,7 @@ class Factory:
         check(not git("status", "--porcelain", cwd=folder), "commit intended changes first")
         check(isinstance(tests, list) and tests, "supply affected and added tests as argv lists")
         commands = []
-        env = {name: value for name, value in os.environ.items()
-               if name not in {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
-                               "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
-                               "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY"}}
+        env = process_env("test")
         for argv in tests:
             check(isinstance(argv, list) and argv and all(isinstance(x, str) for x in argv),
                   "each test is an argv array")

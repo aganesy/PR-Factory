@@ -1,0 +1,126 @@
+name: Release PR-Factory
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [plugins/pr-factory/plugin.json]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-factory-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.candidate.outputs.version }}
+      checksum: ${{ steps.bundle.outputs.checksum }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select a new version or an explicit manual release
+        id: candidate
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          manifest=plugins/pr-factory/plugin.json
+          version=$(jq -er '.version' "$manifest")
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            previous=$(git show "$BEFORE:$manifest" | jq -er '.version')
+            if [[ "$version" == "$previous" ]]; then
+              echo "No change in version"
+              exit 0
+            fi
+          fi
+          last=$(git tag --list 'v*' --sort=-v:refname | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | sed -n '1p' || true)
+          if [[ -n "$last" ]]; then
+            [[ "v$version" != "$last" ]]
+            [[ "$(printf '%s\n' "$last" "v$version" | sort -V | tail -1)" == "v$version" ]]
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: steps.candidate.outputs.version != ''
+        with:
+          python-version: '3.12'
+      - name: Run all suites including 100 simulated PRs
+        if: steps.candidate.outputs.version != ''
+        run: |
+          set -euo pipefail
+          command -v jq bash git
+          python -m pip install --only-binary=:all: PyYAML==6.0.3
+          python tools/package.py
+          python tools/test_all.py
+          git diff --exit-code HEAD --
+      - name: Build and checksum the tested checkout
+        if: steps.candidate.outputs.version != ''
+        id: bundle
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python tools/package.py --build
+          cd dist
+          sha256sum pr-factory-*.zip > SHA256SUMS
+          echo "checksum=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        id: upload
+        if: steps.candidate.outputs.version != ''
+        with:
+          name: release-${{ github.sha }}-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: verify
+    if: success() && needs.verify.outputs.version != '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Verify exact assets and publish the tested SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          CHECKSUM: ${{ needs.verify.outputs.checksum }}
+        run: |
+          set -euo pipefail
+          cd dist
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          files=("pr-factory-claude-$VERSION.zip" "pr-factory-portable-$VERSION.zip" "pr-factory-skill-$VERSION.zip")
+          echo "$CHECKSUM  SHA256SUMS" | sha256sum --check --strict -
+          sha256sum "${files[@]}" | cmp - SHA256SUMS
+          repo="repos/$GH_REPO"
+          tag="v$VERSION"
+          [[ "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          refs=$(gh api "$repo/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$tag" <<< "$refs"; then
+            echo "Refusing to reuse $tag" >&2
+            exit 1
+          fi
+          gh release create "$tag" "${files[@]}" SHA256SUMS --target "$GITHUB_SHA" \
+            --title "PR-Factory $tag" --generate-notes
+          stable=$(gh api "$repo/git/matching-refs/heads/stable" --jq '.[] | select(.ref=="refs/heads/stable") | .object.sha')
+          if [[ -z "$stable" ]]; then
+            gh api --method POST "$repo/git/refs" -f ref=refs/heads/stable -f sha="$GITHUB_SHA"
+          elif [[ "$stable" != "$GITHUB_SHA" ]]; then
+            gh api --method PATCH "$repo/git/refs/heads/stable" -f sha="$GITHUB_SHA" -F force=false
+          fi

@@ -1,5 +1,6 @@
 """Opt-in project routing. No network calls, hooks or background processes."""
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -10,8 +11,10 @@ END = "<!-- /pr-factory:route -->"
 
 def repository(path):
     root = path.resolve()
+    keys = ("PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "TEMP", "TMP", "LANG")
+    env = {key: value for key in keys if (value := os.getenv(key)) is not None}
     top = subprocess.check_output(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
-                                  text=True).strip()
+                                  env=env, text=True).strip()
     if Path(top).resolve() != root:
         raise ValueError("pass the root of an existing Git checkout")
     return root

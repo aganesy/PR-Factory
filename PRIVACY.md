@@ -1,0 +1,18 @@
+# PR-Factory privacy notice
+
+PR-Factory is an open-source developer tool distributed by [aganesy](https://github.com/aganesy). It runs in your coding environment. There is no PR-Factory account, hosted backend, analytics service or publisher-operated database.
+
+## Data used during operation
+
+- Your AI host can process your prompts, repository content, code changes, test output and GitHub discussions as part of a session. Its own settings and terms apply.
+- Git and the authenticated GitHub CLI read repository metadata, account names, Git history, pull requests, comments, reviews and workflow runs. Operations you request can send code, commit identities, descriptions, assignees, labels and verification notes to GitHub. Setup may configure GitHub Actions in the target project.
+- Your repository's visibility controls who can see those records. Public pull requests, commits and discussions can be read by anyone. Never include credentials, private customer data or sensitive logs in requests or reports.
+- Project commands run on your machine with your account's access. Use a trusted checkout and an isolated test environment. Your project's own commands and workflows may use other services.
+
+## Storage and control
+
+Local Git worktrees and host session records can remain after a run. GitHub stores PRs, branches, commits and workflow records according to its own and the repository owner's policies. PR-Factory imposes no independent retention period. Stop the workers before removing local worktrees, preserve any unsent changes, and use your host and GitHub controls to manage stored data and revoke access. Removing the plugin does not delete GitHub records.
+
+See the privacy notices of [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement), [Anthropic](https://www.anthropic.com/legal/privacy) and [OpenAI](https://openai.com/policies/privacy-policy) for their processing. Installation tools may collect their own usage metrics.
+
+For questions contact the maintainer via [project support](https://github.com/aganesy/PR-Factory/issues). Use only non-sensitive details in public inquiries.
