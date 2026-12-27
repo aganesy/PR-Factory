@@ -23,7 +23,7 @@
 | Draft | PFブランチへのpush、PR作成・更新・ラベル、派生イベントでのCI・プレビューを止める。通常のPRやリリースに必要な検査を残す。jobのskipだけでworkflow起動もゼロとは報告しない |
 | ReadyとReady中の更新 | lint、format、型、スキーマ・生成物の同期など静的検査だけ。標準は `pr-factory-static.yml` と `.github/pr-factory/static.sh`。既定ブランチのdispatchを使い、最新SHA・Readyイベントと照合する。必須チェック `pr-factory/static`、squash許可と `PR_FACTORY_AUTO_MERGE=true` の整合を確認する。レビュー結果や定期テストでマージを待たせない |
 | 毎時 | `pr-factory-hourly.yml` と `hourly.sh`。ユニット・コンポーネント全件。日次と同時刻の1回を日次に含める |
-| 毎日 | `pr-factory-tests.yml` と `full.sh`。02:17 JSTにユニット、コンポーネント、統合、E2E全件。03:10 JST以降の設計・品質・テスト有効性調査は5番が実施 |
+| 毎日 | `pr-factory-tests.yml` と `full.sh`。02:17 JSTにユニット、コンポーネント、統合、E2E全件。03:10 JST以降の設計・品質・テスト有効性調査は稼働中の最大番号が実施 |
 | リリース直前 | 既存CDの実際の公開ジョブの前に `uses: ./.github/workflows/pr-factory-tests.yml` を追加し `with.sha` に解決済み候補の40桁SHAを渡す。公開ジョブは `needs` でその成功を必須とし、同一SHA・成果物を使う。skip・失敗・キャンセル時に公開しない。既存の承認を維持。CDがない場合は手動全件・再利用可能な検証を用意し、存在しない公開先を作らない |
 | 常時監視 | 既定ブランチの失敗、レビュー追記、未起動の定期実行、Readyの検査漏れを検出できること。独立した1件につき修正Draft 1件 |
 

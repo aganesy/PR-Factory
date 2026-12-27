@@ -1,5 +1,6 @@
 """Real Git plus an in-memory GitHub fixture. Never needs credentials or a network."""
 import copy
+import time
 import io
 import json
 import os
@@ -39,7 +40,9 @@ class GitHub:
         self.labels = set()
         self.pulls = {}
         self.comments = []
+        self.created = {}
         self.dispatches = []
+        self.runs = []
         self.events = []
 
     def bare(self, *args):
@@ -111,6 +114,8 @@ class GitHub:
                     continue
                 result.append(dict(self.get(n), pull_request={"merged_at": p["merged_at"]}))
             return result
+        if path == "/actions/workflows/pr-factory-static.yml/runs":
+            return {"workflow_runs": self.runs}
         if path == "/actions/workflows/pr-factory-static.yml/dispatches":
             self.dispatches.append(data)
             return
@@ -135,7 +140,12 @@ class GitHub:
                 names.remove(unquote(parts[3]))
             p["labels"] = [{"name": x} for x in sorted(names)]
         elif action == "comments":
+            if method == "GET":
+                return [dict(id=i, html_url=f"comment-{i}", body=body, user={"login": ME},
+                             created_at=self.created[i])
+                        for i, (number, body) in enumerate(self.comments, 1) if n == number]
             self.comments.append((n, data["body"]))
+            self.created[len(self.comments)] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time()))
             return dict(html_url=f"comment-{len(self.comments)}")
         elif action == "reviews":
             return []
@@ -271,8 +281,8 @@ class Repository(unittest.TestCase):
         def worker(s):
             f = pf.Factory(REPO)
             job = f.next(s, 0)
-            barrier.wait()
             c = f.claim(job["number"], s, job["sha"])
+            barrier.wait()
             folder = f.checkout(c["number"], s, c["sha"])["path"]
             Path(folder, "app.txt").write_text(f"slot {s}")
             return folder
@@ -286,7 +296,14 @@ class Repository(unittest.TestCase):
         self.assertEqual(["slot " + str(s) for s in pf.SLOTS],
                          [Path(d, "app.txt").read_text() for d in paths])
         self.assertEqual(6, extra["number"])
-        self.assertEqual(6, self.f.next(extra["slot"], 0)["number"])
+        self.assertEqual("recover", self.f.next(extra["slot"], 0)["action"])
+        self.assertEqual(5, sum(pf.WORK in pf.tags(p) for p in self.f.opens()))
+        # Another slot finishes before the slot initially assigned to the P0.
+        other = extra["slot"] % 5 + 1
+        self.hub.merge(other)
+        self.assertEqual(6, self.f.next(other, 0)["number"])
+        self.f.claim(6, other, extra["sha"])
+        self.assertEqual(other, pf.slot(self.hub.get(6)))
         self.assertEqual("base", Path("app.txt").read_text())
         self.assertEqual(5, sum(pf.WORK in pf.tags(p) for p in self.f.opens()))
 

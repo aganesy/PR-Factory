@@ -14,7 +14,7 @@ MARKET = "aganesy"
 RELATIVE = "./plugins/pr-factory"
 TEMPLATES = tuple(f"assets/pr-factory-{name}.yml" for name in ("static", "hourly", "tests"))
 SKILL_FILES = ("LICENSE", "SKILL.md", "references/operations.md", "references/worker.md",
-               "scripts/pr.py", "scripts/route.py", "scripts/setup_ci.py", "references/setup.md", *TEMPLATES)
+               "scripts/pr.py", "scripts/monitor.py", "scripts/route.py", "scripts/setup_ci.py", "references/setup.md", *TEMPLATES)
 PORTABLE = ("plugin.json", "LICENSE", "README.md", "assets/icon.png",
             *("skills/pr-factory/" + f for f in SKILL_FILES))
 COMMANDS = {
