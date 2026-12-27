@@ -1,6 +1,6 @@
 {
   "name": "pr-factory",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Start up to five agents to inspect a repository continuously, open focused draft PRs and implement verified improvements. Accept user requests in parallel.",
   "author": {
     "name": "aganesy",

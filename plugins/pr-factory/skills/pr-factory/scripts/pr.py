@@ -846,7 +846,7 @@ class Factory:
                 result[n] = bool((rows.get(f"p{n}") or {}).get("merged"))
         return result
 
-    def next(self, s, step=0):
+    def next(self, s, step=0, refused=()):
         check(s in self.active, "slot is not active")
         check(step >= 0, "expected nonnegative round")
         prs = self.opens()
@@ -872,7 +872,8 @@ class Factory:
                     prs[i] = p
                     # Standard CI merges by itself where the variable allows it.
                     # Otherwise the owner merges once the checks have passed.
-                    if (p["state"] == "open" and not p["draft"] and not tags(p) & MERGE_HOLDS
+                    if (p["number"] not in refused and p["state"] == "open"
+                            and not p["draft"] and not tags(p) & MERGE_HOLDS
                             and (DISPATCH not in tags(p) or warning and warning["ci"] == "check merge")):
                         warning = self.mergeable(p)
                         if warning and warning["ci"] == "green":
@@ -1236,7 +1237,10 @@ def args():
         if name in ("next", "explore", "propose"):
             cmd.add_argument("slot", type=int, choices=SLOTS)
             cmd.add_argument("--round", type=int, default=0, help="discovery round for this worker", dest="step")
-            if name != "next":
+            if name == "next":
+                cmd.add_argument("--refused", action="append", type=int, default=[],
+                                 help="PR whose merge the host refused; select other work (repeatable)")
+            else:
                 cmd.add_argument("--sha", required=True, help="pinned default branch commit")
             continue
         cmd.add_argument("number", type=int)
@@ -1330,7 +1334,7 @@ def main(a):
         p, warning = f.reconcile(f.get(a.number))
         return dict(pr=summary(p), attention=warning)
     if cmd == "next":
-        return f.next(a.slot, a.step)
+        return f.next(a.slot, a.step, a.refused)
     if cmd == "propose":
         return f.propose(a.slot, a.step, a.sha, json.load(sys.stdin))
     n = a.number

@@ -85,6 +85,18 @@ class Merging(unittest.TestCase):
             self.assertEqual(f.next(2)["action"], "merge")
             self.assertTrue(f.merge(1, 2, sha)["merged"])
 
+    def test_a_merge_the_host_refused_does_not_stop_the_slot(self):
+        with fixture() as (f, hub):
+            sha = self.ready(f, hub)
+            hub.runs = [run(sha)]
+            f.draft(t.spec(2))
+            hub.pulls[2]["labels"] = [{"name": x} for x in (pf.MARK, "P2", "slot:1")]
+            self.assertEqual(f.next(1)["action"], "merge")
+            job = f.next(1, refused=[1])
+            self.assertEqual((job["action"], job["number"]), ("implement", 2))
+            self.assertNotIn("attention", job)
+            self.assertEqual(f.next(2, refused=[1])["action"], "review")
+
     def test_only_complete_current_evidence_merges(self):
         with fixture() as (f, hub):
             sha = self.ready(f, hub)
