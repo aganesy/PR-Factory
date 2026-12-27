@@ -1,6 +1,5 @@
 ---
-description: Start up to five PR-Factory workers
-argument-hint: <scope>
+description: Start continuous repository discovery, draft PRs and implementation with up to five workers
 disable-model-invocation: true
 ---
 

@@ -38,22 +38,22 @@ class Continuity(unittest.TestCase):
         self.assertIn("review", moved["next_jobs"])
         self.assertEqual(out["repeat_dispatch"]["requests"], 1)
         self.assertEqual(out["recurrent_key"], dict(state="open", created=True, verify=True, open_prs=1))
-        self.assertEqual(out["dependency_and_manual_block"]["selected"], "idle")
+        self.assertEqual(out["dependency_and_manual_block"]["selected"], "discover")
         self.assertTrue(out["dependency_and_manual_block"]["after"])
         scan = out["scan_edited_review_long_run"]["short_window"]
         self.assertEqual([x["kind"] for x in scan["events"]], ["review"])
         self.assertEqual([x["url"] for x in scan["failed_runs"]], ["night"])
 
-    def test_waiting_cost_and_distinct_dependency_batch(self):
+    def test_single_decision_cost_and_distinct_dependency_batch(self):
         with patch.object(lab, "observe") as record:
-            lab.idle(0)
-            lab.idle(50)
-            lab.idle(50, True)
+            lab.discovery_cost(0)
+            lab.discovery_cost(50)
+            lab.discovery_cost(50, True)
         empty, shared, different = [call.kwargs for call in record.call_args_list]
-        self.assertLessEqual(empty["calls_four_minutes"], 55)
+        self.assertLessEqual(empty["calls_per_five_decisions"], 35)
         for sample in (shared, different):
-            self.assertLessEqual(sample["calls_four_minutes"], 70)
-        self.assertEqual(different["graphql"], 15)
+            self.assertLessEqual(sample["calls_per_five_decisions"], 40)
+        self.assertEqual(different["graphql"], 5)
 
     def test_reused_checkout_preserves_edits_and_empty_pr_is_refused(self):
         with fixture() as (f, hub):
@@ -150,12 +150,12 @@ class Continuity(unittest.TestCase):
             p = f.draft(t.spec(1, priority="P3"))
             f.draft(t.spec(2, priority="P3"))
             f.active = (1, 3)
-            self.assertEqual("idle", f.next(1, 0)["action"])
+            self.assertEqual("discover", f.next(1, 0)["action"])
             f.claim(1, 3, p["sha"])
             self.assertEqual("recover", f.next(3, 0)["action"])
             self.assertEqual(3, pf.slot(hub.get(1)))
             f.active = (1, 5)
-            self.assertEqual("idle", f.next(5, 0)["action"])
+            self.assertEqual("discover", f.next(5, 0)["action"])
             self.assertIn(pf.WORK, pf.tags(hub.get(1)))
 
     def test_repeated_observation_and_actual_recurrence(self):
@@ -183,7 +183,7 @@ class Continuity(unittest.TestCase):
             f.hold(2, False, "access")
             hub.merge(1)
             f.answer(2, "feature")
-            self.assertEqual(f.next(2, 0)["action"], "idle")
+            self.assertEqual(f.next(2, 0)["action"], "discover")
             self.assertIn(pf.BLOCK, pf.tags(hub.get(2)))
             f.hold(2, True, "granted")
             self.assertIn("implement", [f.next(s, 0)["action"] for s in (1, 2)])

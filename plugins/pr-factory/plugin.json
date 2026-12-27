@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "pr-factory",
-  "version": "0.2.0",
-  "description": "Coordinate up to five coding sessions through small GitHub draft pull requests, from intake to asynchronous review and verification.",
+  "version": "0.3.0",
+  "description": "Start up to five agents to inspect a repository continuously, open focused draft PRs and implement verified improvements. Accept user requests in parallel.",
   "author": {
     "name": "aganesy",
     "url": "https://github.com/aganesy"
@@ -21,8 +21,8 @@
     "com.openai": {
       "interface": {
         "displayName": "PR-Factory",
-        "shortDescription": "Parallel work with draft PRs",
-        "longDescription": "For solo developers working with GitHub. Refine a request, open small draft pull requests, and distribute implementation, review and verification across up to five host-native sessions. Requires Python, Git, an authenticated GitHub CLI and sufficient host capacity.",
+        "shortDescription": "Autonomous PR discovery",
+        "longDescription": "For solo developers working with GitHub. Start with an empty backlog. Up to five host-native sessions investigate the repository, open draft PRs, implement changes and review each other. Submit specific requests in the launcher or a separate conversation. Requires Python, Git, an authenticated GitHub CLI and sufficient host capacity.",
         "developerName": "aganesy",
         "category": "Developer Tools",
         "capabilities": [
@@ -35,7 +35,7 @@
         "defaultPrompt": [
           "Inspect this repository and explain the PR-Factory setup steps.",
           "Help me split my feature request into focused draft pull requests.",
-          "Show the open PR-Factory pull requests and their assigned slots."
+          "Start continuous discovery and implementation across this repository."
         ],
         "brandColor": "#0F766E",
         "brandColorDark": "#5EEAD4",

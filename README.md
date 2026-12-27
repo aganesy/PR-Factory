@@ -2,7 +2,7 @@
 
 **A development architecture for solo developers aiming to merge 100 small pull requests a day.**
 
-AI workers make changes in parallel, integrate them into `main` continuously and fix problems in follow-up PRs. This repository distributes the architecture as a skill that Claude Code and Codex can run.
+Start with an empty backlog. Five AI workers look for improvements across the repository, open focused Drafts, implement them in parallel and fix problems in follow-up PRs. This repository distributes the architecture as a skill that Claude Code and Codex can run.
 
 [Install](#installation) · [Principles](#principles) · [Workflow](#from-request-to-release) · [Architecture](#runtime-architecture) · [CI/CD](#cicd) · [Monitoring](#post-merge-monitoring) · [License](#license)
 
@@ -59,8 +59,8 @@ Start at the root of your target clone. PR-Factory detects the repository from `
 | Operation | Claude Code plugin | Codex plugin |
 | --- | --- | --- |
 | Audit CI/CD and prepare a setup PR | `/pr-factory:setup` | `$pr-factory:pr-factory setup` |
-| Start up to five workers | `/pr-factory:start Improve the input form` | `$pr-factory:pr-factory start Improve the input form` |
-| Add a request in another session | `/pr-factory:request Restore unsent drafts` | `$pr-factory:pr-factory request Restore unsent drafts` |
+| Start continuous discovery and implementation | `/pr-factory:start` | `$pr-factory:pr-factory start` |
+| Add a request in the launcher or another session | `/pr-factory:request Restore unsent drafts` | `$pr-factory:pr-factory request Restore unsent drafts` |
 | Answer an open question | `/pr-factory:answer 42 Same tab only` | `$pr-factory:pr-factory answer 42 Same tab only` |
 | Check progress | `/pr-factory:status` | `$pr-factory:pr-factory status` |
 | Stop from the launcher | `/pr-factory:stop` | `$pr-factory:pr-factory stop` |
@@ -69,6 +69,8 @@ Start at the root of your target clone. PR-Factory detects the repository from `
 In Codex, use `$` to select the installed skill. For a standalone installation, use `/pr-factory request ...` in Claude Code or `$pr-factory request ...` in Codex.
 
 Installing the plugin leaves project instructions unchanged. Use `request` to invoke intake explicitly. The optional `route` operation previews the target paths and appends an intake block to `AGENTS.md` and `CLAUDE.md`. Setup cannot publish changes to either file.
+
+**Start needs no task, argument or existing PR.** It authorizes repository-wide investigation and ongoing Draft creation, implementation and review within the project's rules. Give specific instructions through `request`. Use `stop` in the launcher to end the run. Continuous analysis consumes subscription quota even when there are no incoming requests.
 
 Keep one launcher open per repository. It uses native child IDs and acknowledgements to confirm the active roster and replaces only confirmed vacancies. Other conversations can submit requests. Five workers require capacity for five children in addition to the launcher. Host limits, permissions and subscription usage determine actual concurrency and duration.
 
@@ -102,18 +104,21 @@ Standard auto-merge requires squash merging, sufficient token permissions and th
 5. **Fix forward.** Open a new Draft per independent defect or finding. Prioritize serious failures and verify the original conditions after the fix merges. Reverts are exceptional.
 6. **Write extensive tests.** Cover normal use, boundaries, failures and interactions. Run focused checks locally and broad suites on a schedule and before release.
 7. **Keep work records on GitHub PRs.** Record intent, ownership, progress, remaining work and evidence where every worker can find them.
-8. **Let workers select their next task.** The developer defines the goal and scope. Workers share implementation, reviews, investigation and repairs.
+8. **Keep finding meaningful work.** Workers investigate on startup, while implementing and whenever the queue has no runnable work. Every proposal needs evidence, impact and acceptance criteria.
 9. **Examine important work daily.** The 100-PR figure is a capacity target. Reserve time for critical workflows, design risks, test effectiveness and aging high-priority work.
 
 ## From request to release
 
 ```mermaid
 flowchart TD
-    A["Request, daily analysis or defect"] --> B["Open a focused Draft"]
+    A["Inspect code, tests and workflows"] -->|Verified finding| B["Open a focused Draft"]
+    A -->|No finding| A
+    R["User request or incident"] --> B
     B --> C["Implement and run local tests"]
     C --> D["Mark Ready"]
     D --> E["Static CI"]
     D --> F["Independent review"]
+    D -->|Worker selects again| A
     E -->|Pass| G["Merge into main"]
     E -->|Fail| C
     G --> H["Hourly and daily tests"]
@@ -125,9 +130,25 @@ flowchart TD
     J -->|Fail| I
 ```
 
-### Intake from another session
+### Continuous discovery
 
-A separate conversation follows the [same intake procedure](plugins/pr-factory/skills/pr-factory/references/operations.md) while workers continue. Check existing code, tests and related PRs before Grilling. Ask one design question at a time. For a form restoration request, the first question might be whether drafts should sync across devices.
+`start` launches up to five native workers. Each begins a different investigation on the audited commit while the launcher confirms the roster. Each completed investigation rotates the worker to another area. Even a single available worker covers all five areas.
+
+| Initial slot | Area | Example investigation |
+| --- | --- | --- |
+| 1 | Product and service | Trace a critical journey through UI, API and storage. What happens after a timeout? |
+| 2 | Business processes | Follow approvals, retries, permissions and manual handoffs. Can an operation run twice? |
+| 3 | Development workflow, CI and CD | Trace trigger fan-out, cost, artifact integrity and release failure paths. |
+| 4 | Tests and coverage | Reproduce a failure missed by existing assertions. Check flakiness and runtime. |
+| 5 | Repository structure and refactoring | Follow dependencies and duplicated logic. Identify measurable simplifications. |
+
+The [worker loop](plugins/pr-factory/skills/pr-factory/references/worker.md) chooses recovery, implementation, verification, review or discovery. If work is blocked, pending CI or exhausted, the helper immediately returns a discovery assignment with the default branch SHA, a question and a rotating sample of tracked paths. The AI reads the code, follows related paths and verifies the observation. File names alone do not establish a defect.
+
+Workers open one Draft per independent finding with evidence, impact and a concrete acceptance check. They reuse existing work and mark decisions requiring input with `needs-input`. A clean pass advances to the next investigation without an empty PR. During longer investigations the helper can rotate offline and refresh GitHub at a natural boundary about every two minutes. A busy queue still gets discovery alongside regular tasks and the daily deep review. No extra scheduled workflows, local task database or API polling loop are required.
+
+### Intake in the launcher or another session
+
+The launcher or a separate conversation follows the [same intake procedure](plugins/pr-factory/skills/pr-factory/references/operations.md) while workers continue. Check existing code, tests and related PRs before Grilling. Ask one design question at a time. For a form restoration request, the first question might be whether drafts should sync across devices.
 
 Create Drafts for settled changes. Record unresolved questions on the relevant PR with `needs-input`. Reuse an existing PR when the change overlaps and return confirmed GitHub URLs and open questions.
 
@@ -156,18 +177,18 @@ Up to five autonomous sessions share implementation, fixes, review and investiga
 
 ### Assignment and recovery
 
-1. Assign a provisional slot by load and priority. Reconsider unclaimed work against the live roster, highest priority first and oldest first within a priority. Free slots can take P0 work. Only the highest live slot takes P3 work, one item at a time.
+1. Assign a provisional slot by load and priority. Reconsider unclaimed work against the live roster, highest priority first. At equal priority, user requests and incident intake precede autonomous discoveries. Within each group the oldest work goes first. Free slots can take P0 work. Only the highest live slot takes P3 work, one item at a time.
 2. Clear dependency waits when prerequisites merge. Handle manual holds and open questions independently. Check ownership before and after claiming, when preparing a worktree and before pushing.
 3. Record targeted tests and head SHA, request review and mark Ready. CI and review run concurrently while the implementer moves on. The next live slot other than the implementer reviews. Keep review pending if no independent slot is available.
 4. Confirm an interrupted worker has exited. Preserve and push unsent changes and record remaining work before handoff. Retest a pushed Draft at the same SHA. After an interrupted Ready transition, clear stale work labels and reconcile CI and the final review.
 
 Claims use an empty commit based on the current head and a fast-forward update to detect competing claims on the same PR. The helper coordinates Git fetches with worktree registration and removal using short-lived OS locks. These locks store no assignment data. If another Git process exposes an incomplete worktree HEAD, checkout retries the fetch up to five times over 3.1 seconds. Authentication errors and missing branches fail immediately. Label changes across separate PRs are not atomic. Avoid duplicate slots and reconcile ambiguous ownership against both PRs and worktrees.
 
-| Example allocation | Implementation and fixes | Reviews | Daily analysis |
+| Example allocation | Implementation and fixes | Reviews | Discovery and analysis |
 | --- | ---: | ---: | ---: |
-| Normal | 4 | 1 | 0 |
-| Daily analysis | 3 | 1 | 1 |
-| Review backlog during analysis | 2 | 2 | 1 |
+| Empty or fully blocked queue | 0 | 0 | 5 |
+| Normal | 3 | 1 | 1 |
+| Review backlog during daily analysis | 2 | 2 | 1 |
 
 Give the next available slot to a critical failure. Pause and hand off minor work if necessary.
 
@@ -182,7 +203,7 @@ Give the next available slot to a critical failure. Pause and hand off minor wor
 
 ### Operating assumptions
 
-The developer controls the scope, release candidate and publication decision. Use the developer's subscription in the official client and reserve quota for fixes and reviews. Pause new work at the limit. Never switch automatically to metered APIs or extra credits. Intake runs separately from the five workers but consumes the same subscription quota. Measure Actions minutes separately.
+The developer controls repository boundaries, explicit exclusions, the release candidate and publication. Discovery can propose CI/CD changes under the existing rules. It grants no authority to deploy, spend money, change access or weaken controls. Use the developer's subscription in the official client and reserve quota for fixes and reviews. Pause new work at the limit. Never switch automatically to metered APIs or extra credits. Intake uses the launcher or a separate conversation and consumes the same subscription quota. Measure Actions minutes separately.
 
 ## CI/CD
 
@@ -253,11 +274,11 @@ python3 tools/package.py
 python3 tools/test_all.py
 ```
 
-Tests use temporary Git repositories and a simulated GitHub API. The operational exercise checks interruptions, contention, monitoring, idle requests and 100 changes per mode on a local `main` (200 total across local and simulated Claude cloud operation). Workflow tests require PyYAML, Bash and jq. These offline tests run without live model sessions or GitHub credentials.
+Tests use temporary Git repositories and a simulated GitHub API. The operational exercise checks interruptions, contention and monitoring. Each mode starts with an empty queue and uses a deterministic fixture to simulate workers finding 100 missing outputs, proposing changes, implementing, reviewing and returning to discovery (200 changes total on temporary Git branches). Workflow tests require PyYAML, Bash and jq. These offline tests run without live model sessions or GitHub credentials.
 
 - Draft creation, claiming and handoff use empty commits. If project rules reject them or API branch updates, inspect the corresponding PR and branch before retrying.
 - The helper checks command exit status. Test selection, review quality and semantic deduplication depend on the workers and developer.
-- A live launcher can replace confirmed vacancies. Host shutdown, exhausted quota and pending permissions can interrupt unattended operation.
+- There is no intentional task wait. Host scheduling, Git and network latency, rate limits and model inference can still interrupt progress. A live launcher can replace confirmed vacancies. Host shutdown, exhausted quota and pending permissions can interrupt unattended operation.
 - Unpushed work stays local. Resume and reconcile interrupted work and monitoring in the original launcher.
 
 ## References

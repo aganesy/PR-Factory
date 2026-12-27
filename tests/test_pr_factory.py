@@ -291,8 +291,8 @@ class Repository(unittest.TestCase):
         self.f.draft(spec(2, depends=[1]))
         self.assertEqual(self.hub.pulls[2]["body"].splitlines()[0], "<!-- pr-factory deps=1 -->")
         other = pf.Factory(REPO)
-        self.assertEqual("idle", other.next(1, 0)["action"])
-        self.assertEqual("idle", other.next(2, 0)["action"])
+        self.assertEqual("discover", other.next(1, 0)["action"])
+        self.assertEqual("discover", other.next(2, 0)["action"])
         other.answer(1, "Only this tab")
         self.assertEqual(1, self.f.next(1, 0)["number"])
         self.hub.merge(1)
@@ -421,7 +421,7 @@ class Repository(unittest.TestCase):
         self.f.report(1, 2, h, "review", "no findings")
         self.assertEqual("verify", self.f.next(1, 0)["action"])
         self.f.report(1, 1, h, "verify", "reproduced and resolved")
-        self.assertEqual("idle", self.f.next(1, 0)["action"])
+        self.assertEqual("discover", self.f.next(1, 0)["action"])
 
     def test_fetch_waits_for_another_worktree_being_added(self):
         a = self.f.draft(spec(1))
@@ -443,16 +443,17 @@ class Repository(unittest.TestCase):
             head.write_text(real)
             pf.fetch("refs/heads/absent")
         clock.sleep.assert_not_called()
-        with patch.object(pf.time, "sleep") as sleep, self.assertRaises(pf.Error):
+        with patch.object(pf, "time") as clock, self.assertRaises(pf.Error):
             pf.fetch("refs/heads/worktrees/nonexistent/HEAD")
-        sleep.assert_not_called()
+        clock.sleep.assert_not_called()
 
     def test_cloud_fetch_retries_before_error_redaction(self):
         pf.git("worktree", "add", "--detach", str(self.root / "cloud-adding"), "HEAD")
         self.addCleanup(pf.git, "worktree", "remove", "--force", str(self.root / "cloud-adding"))
         head = Path(".git/worktrees/cloud-adding/HEAD")
         real = head.read_text()
-        with patch.dict(os.environ, CLAUDE_CODE_REMOTE="true"), patch.object(pf.time, "sleep") as sleep:
+        with patch.dict(os.environ, CLAUDE_CODE_REMOTE="true"), patch.object(pf, "time") as clock:
+            sleep = clock.sleep
             head.write_text("0" * 40 + "\n")
             sleep.side_effect = lambda _: head.write_text(real)
             pf.fetch("refs/heads/main")
