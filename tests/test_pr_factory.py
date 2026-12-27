@@ -82,6 +82,8 @@ class GitHub:
             tree = {"sha": self.bare("rev-parse", f"{ref}^{{tree}}")}
             return dict(sha=sha, tree=tree, commit={"tree": tree,
                         "message": self.bare("log", "-1", "--format=%s", ref)})
+        if path.startswith("/git/") and method != "GET":
+            assert not pf.cloud(), "the cloud proxy refuses Git writes through REST"
         if path == "/git/commits":
             return {"sha": self.bare("commit-tree", data["tree"], "-p", data["parents"][0],
                                      "-m", data["message"])}

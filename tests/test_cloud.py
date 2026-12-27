@@ -110,6 +110,49 @@ class CloudOperations(unittest.TestCase):
             self.assertEqual(hub.transitions, [(1, "ready_for_review"),
                              (1, "convert_to_draft"), (1, "ready_for_review")])
 
+    def test_branches_and_claims_are_pushed_without_force(self):
+        with fixture() as (f, hub), patch.dict(os.environ, CLAUDE_CODE_REMOTE="true"):
+            p = f.draft(t.spec(1))
+            branch = p["branch"] if "branch" in p else hub.get(1)["head"]["ref"]
+            self.assertEqual(hub.bare("rev-parse", branch + "^"), hub.bare("rev-parse", "main"))
+            self.assertEqual(hub.bare("rev-parse", branch + "^{tree}"), hub.bare("rev-parse", "main^{tree}"))
+            with self.assertRaises(pf.Error):
+                f.push_child(branch, pf.git("rev-parse", "HEAD"), "another draft", create=True)
+            self.assertEqual(hub.get(1)["head"]["sha"], p["sha"])
+            stale = hub.get(1) | {"head": dict(hub.get(1)["head"])}
+            claimed = f.claim(1, p["slot"], p["sha"])
+            self.assertEqual(hub.bare("rev-parse", claimed["sha"] + "^"), p["sha"])
+            with self.assertRaises(pf.Error):
+                f.advance(stale, "Claim #1 for another slot")
+            self.assertEqual(hub.get(1)["head"]["sha"], claimed["sha"])
+
+    def test_claim_and_ready_wait_for_the_pushed_head(self):
+        with fixture() as (f, hub), patch.dict(os.environ, CLAUDE_CODE_REMOTE="true"):
+            original, shown = hub.get, {}
+            def delayed(n):
+                # Report each new head only after two stale reads.
+                p = original(n)
+                actual = p["head"]["sha"]
+                old, reads = shown.get(n, (actual, 0))
+                if actual != old and reads < 2:
+                    shown[n] = (old, reads + 1)
+                    p["head"]["sha"] = old
+                else:
+                    shown[n] = (actual, 0)
+                return p
+            with patch.object(hub, "get", delayed), patch.object(pf, "time") as clock:
+                clock.time.return_value = 0
+                args = claim_and_edit(f, hub, f.draft(t.spec(1)))
+                self.assertFalse(f.ready(*args)["draft"])
+            self.assertTrue(clock.sleep.called)
+
+    def test_waiting_for_a_pushed_head_is_bounded(self):
+        with fixture() as (f, hub), patch.dict(os.environ, CLAUDE_CODE_REMOTE="true"):
+            p = f.draft(t.spec(1))
+            with patch.object(pf, "time") as clock, patch.object(f, "get", return_value=hub.get(1)) as get:
+                f.settle(1, p["sha"])
+                self.assertEqual((get.call_count, clock.sleep.call_count), (6, 6))
+
     def test_unconfirmed_cloud_state_preserves_work_and_blocks_static_dispatch(self):
         with fixture() as (f, hub), patch.dict(os.environ, CLAUDE_CODE_REMOTE="true"):
             args = claim_and_edit(f, hub, f.draft(t.spec(1)))
