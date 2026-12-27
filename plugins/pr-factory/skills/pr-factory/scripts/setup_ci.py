@@ -116,6 +116,15 @@ def permissions(git, tree, repo, cwd=None):
     return dict(file=HOST, missing=[rule], proposed=data)
 
 
+def on_host(report, hosted):
+    """A committed rule can be present and still have no effect on this host."""
+    if not hosted:
+        return report
+    return dict(report, effective=False, limit=(
+        "Claude Code does not apply a repository's allow rules in its cloud sessions. "
+        "The host judges each helper call and can refuse a merge. Record refusals and continue."))
+
+
 def settings(f):
     def probe(path, select):
         try:
@@ -281,7 +290,7 @@ def pending(f, launch=False):
     return [p["html_url"] for p in found]
 
 
-def setup(f, a, git, run, labels):
+def setup(f, a, git, run, labels, hosted=False):
     if a.labels:
         return f.setup()
     require(0 < a.daily_prs <= 100000, "expected a positive daily PR target")
@@ -304,5 +313,5 @@ def setup(f, a, git, run, labels):
     return dict(repo=f.repo, actor=f.me, base=f.base, sha=base, open_setup=pending(f),
                 authentication=f.authentication,
                 missing_labels=sorted(set(labels) - names), settings=settings(f),
-                permissions=permissions(git, base, f.repo),
+                permissions=on_host(permissions(git, base, f.repo), hosted),
                 **inventory(git, base, a.daily_prs))

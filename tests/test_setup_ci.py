@@ -176,6 +176,14 @@ class Bootstrap(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected event"):
             self.setup_ci(check=True)
 
+    def test_cloud_reports_that_a_committed_rule_has_no_effect(self):
+        for report in (dict(file=ci.HOST, missing=[]), dict(file=ci.HOST, missing=["rule"], proposed={})):
+            self.assertEqual(report, ci.on_host(report, False))
+            hosted = ci.on_host(report, True)
+            self.assertIs(False, hosted["effective"])
+            self.assertIn("can refuse a merge", hosted["limit"])
+            self.assertEqual(report, {k: hosted[k] for k in report})
+
     def test_settings_do_not_assume_missing_permissions(self):
         with patch.object(self.f, "api", side_effect=pf.Error("403")):
             report = ci.settings(self.f)
