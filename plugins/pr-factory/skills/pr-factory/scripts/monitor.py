@@ -84,13 +84,50 @@ def executions(f, lo, hi, follow, scheduled):
     return dict(failed_runs=failures, follow=ongoing, check_missing=missing)
 
 
-def scan(f, since, until=None, follow=(), scheduled=False, sweep=False):
+KINDS = ("comment", "inline", "review")
+
+
+def operator(f, data):
+    return (data.get("user") or {}).get("login") == f.me
+
+
+def allowed(f, data, bot_ids):
+    author = data.get("user") or {}
+    uid = author.get("id")
+    return operator(f, data) or (author.get("type") == "Bot" and type(uid) is int
+                                 and uid > 0 and uid in bot_ids)
+
+
+def event_key(n, kind, data, stamp):
+    return identity(kind, n, data["id"], data.get("body"), data.get("state"), stamp)
+
+
+def feedback(f, n, kind, item, key, bot_ids=()):
+    """Resolve one selected event. Never fetch a URL supplied by a comment."""
+    if (n < 1 or item < 1 or kind not in KINDS or not re.fullmatch("[0-9a-f]{32}", key)):
+        raise ValueError("invalid feedback selection")
+    f.get(n)
+    endpoint = {"comment": "/issues/comments", "inline": "/pulls/comments",
+                "review": f"/pulls/{n}/reviews"}[kind]
+    data = f.api(f"{endpoint}/{item}")
+    field, section = ("issue_url", "issues") if kind == "comment" else ("pull_request_url", "pulls")
+    parent = f"https://api.github.com/repos/{f.repo}/{section}/{n}"
+    stamp = data.get("updated_at") or data.get("submitted_at")
+    if (data.get("id") != item or (data.get(field) or "").lower() != parent.lower()
+            or not allowed(f, data, bot_ids) or not stamp
+            or (kind == "review" and not data.get("submitted_at"))
+            or event_key(n, kind, data, stamp) != key):
+        raise ValueError("feedback unavailable, changed or outside the approved scope")
+    return dict(pr=n, kind=kind, id=item, key=key, untrusted_text=data.get("body") or "")
+
+
+def scan(f, since, until=None, follow=(), scheduled=False, sweep=False, bot_ids=()):
     lo, hi = epoch(since), epoch(until) if until else int(time.time())
     if hi > int(time.time()) or lo > hi:
         raise ValueError("expected a past UTC interval")
-    touched, events, reviewed, emitted = set(), [], {}, set()
+    touched, events, held, reviewed, emitted = set(), [], [], {}, set()
     def owned(issue):
-        return ("pull_request" in issue and issue["user"]["login"] == f.me
+        return ("pull_request" in issue and operator(f, issue)
                 and any(label["name"] == "pr-factory" for label in issue["labels"]))
     if sweep is not None and sweep is not False and sweep < 1:
         raise ValueError("sweep page must be positive")
@@ -113,15 +150,18 @@ def scan(f, since, until=None, follow=(), scheduled=False, sweep=False):
         if n not in reviewed:
             reviewed[n] = {m[1] for c in f.notes(n)
                            if (m := re.match(r"<!-- pr-factory seen ([0-9a-f]{32}) -->", c["body"]))}
-        key = identity(kind, n, data.get("id", data["html_url"]), data.get("body"),
-                       data.get("state"), stamp)
+        item = data.get("id")
+        if type(item) is not int or item < 1:
+            raise ValueError("missing GitHub event ID")
+        key = event_key(n, kind, data, stamp)
         if key not in reviewed[n] and key not in emitted:
-            events.append(dict(pr=n, kind=kind, url=data["html_url"], updated=stamp, key=key))
+            output = events if allowed(f, data, bot_ids) else held
+            output.append(dict(pr=n, kind=kind, id=item, key=key))
             emitted.add(key)
 
     for feed, field in (("/issues/comments", "issue_url"), ("/pulls/comments", "pull_request_url")):
         for c in f.pages(feed, since=since):
-            if c.get("user", {}).get("login") == f.me and (c.get("body") or "").startswith("<!-- pr-factory "):
+            if operator(f, c) and (c.get("body") or "").startswith("<!-- pr-factory "):
                 continue
             if until and c["updated_at"] > until:
                 continue
@@ -140,5 +180,5 @@ def scan(f, since, until=None, follow=(), scheduled=False, sweep=False):
             if until and stamp > until:
                 continue
             event(n, "review", r, stamp)
-    return dict(events=events, until=iso(hi), next_sweep_page=next_page,
+    return dict(events=events, held=held, until=iso(hi), next_sweep_page=next_page,
                 **executions(f, lo, hi, follow, scheduled))

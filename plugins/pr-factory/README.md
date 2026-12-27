@@ -11,7 +11,9 @@ Use Python 3.10+, Git, a stored GitHub CLI login (`gh auth login`) and a host th
 Claude Code
 
 ```text
-/plugin install pr-factory --marketplace aganesy/PR-Factory
+/plugin marketplace add aganesy/PR-Factory
+/plugin install pr-factory@aganesy
+/reload-plugins
 ```
 
 Codex CLI
@@ -30,10 +32,13 @@ Select **pr-factory** in your host, then provide an operation.
 - `start <scope>` launches the workers under the current host.
 - `answer <number> <text>` resolves an intake question.
 - `status` shows work. `stop` stops the workers in their original host.
+- `route` separately opts in to appending intake instructions to `AGENTS.md` and `CLAUDE.md`. Installation and setup leave those files alone.
 
 In Claude Code, use `/pr-factory:request` and `/pr-factory:start` for the two main operations. Keep the launch session open. The host may limit or stop subagents.
 
 ## Access and data
+
+Workers receive only identifiers for third-party feedback by default. To enable automated review reports from a specific GitHub bot, provide its numeric user ID explicitly at launch. Verify findings against the code before acting.
 
 Environment-only access tokens are not forwarded. The helper uses Git and gh to update branches, labels, assignees, comments and pull requests. Project test commands execute locally under your account. Use a trusted checkout. The plugin has no remote service, embedded credentials, automatic hooks or separate task database. The setup PR separates static, hourly and full tests. External settings, mandatory checks and automatic merging depend on repository permissions and owner approval.
 

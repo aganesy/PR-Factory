@@ -165,7 +165,7 @@ def staged(git, run, base, folder, count, existing):
     files = git("diff", "--cached", "--name-only", "--no-renames", "-z", cwd=folder).strip("\0").split("\0")
     require(files != [""], "no setup changes to publish")
     for name in files:
-        require(re.fullmatch(r"\.github/(workflows/[^/]+\.ya?ml|pr-factory/[\w./-]+\.(sh|md))|AGENTS\.md|CLAUDE\.md", name),
+        require(re.fullmatch(r"\.github/(workflows/[^/]+\.ya?ml|pr-factory/[\w./-]+\.(sh|md))", name),
                 f"unexpected setup path: {name}")
         mode = git("ls-tree", tree, "--", name, cwd=folder)
         require(not mode or mode.startswith(("100644 ", "100755 ")), "only regular files allowed")
@@ -204,9 +204,9 @@ def publish(f, git, base, folder, report, decision):
     tree = report["tree"]
     p = f.by_branch(ref)
     marker = "<!-- pr-factory deps= -->\n"
-    title = "PR-Factory のCI/CDと運用設定を整備"
+    title = "Configure CI/CD for PR-Factory"
     body = marker + f"<!-- setup {base} {tree} -->\n"
-    for name, k in zip(("構成変更", "検証", "実行回数・コスト", "公開前の全件検証", "残る設定と確認方法"), keys):
+    for name, k in zip(("Configuration changes", "Validation", "Runs and cost", "Pre-release tests", "Remaining steps"), keys):
         body += f"\n## {name}\n\n{decision[k].strip()}\n"
     if not p:
         require(not pending(f), "another setup PR is already open")

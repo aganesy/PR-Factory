@@ -20,6 +20,15 @@ def read(path):
 
 
 class Distribution(unittest.TestCase):
+    def test_english_repository_and_packaged_text(self):
+        paths = [ROOT / "README.md", ROOT / "PRIVACY.md", ROOT / "docs/distribution.md",
+                 ROOT / "install.py", *package.generated()]
+        paths.extend(package.PLUGIN / name for name in set(package.PORTABLE + package.CLAUDE))
+        for path in set(paths):
+            if path.suffix != ".png":
+                self.assertNotRegex(path.read_text(encoding="utf-8"),
+                                    r"[\u3040-\u30ff\u3400-\u9fff\uff66-\uff9f]", str(path))
+
     def test_both_catalogs_point_to_one_plugin(self):
         version = package.check()
         cc = read(ROOT / ".claude-plugin/marketplace.json")
@@ -69,7 +78,7 @@ class Distribution(unittest.TestCase):
             subprocess.run(["git", "init", "-q", str(project)], check=True)
             install.install(project, dry_run=True)
             self.assertFalse((project / ".agents").exists())
-            install.install(project, route=False)
+            install.install(project)
             self.assertFalse((project / "AGENTS.md").exists())
             self.assertFalse((project / ".pr-factory").exists())
             for host in (".agents", ".claude"):
@@ -79,15 +88,25 @@ class Distribution(unittest.TestCase):
             script = project / ".agents/skills/pr-factory/scripts/route.py"
             doc = project / "AGENTS.md"
             doc.write_bytes(b"Keep me\r\n")
-            for flag in (["--dry-run"], [], []):
+            for flag in ([], ["--dry-run"], ["--apply"], ["--apply"]):
                 subprocess.run([sys.executable, str(script), *flag], cwd=project,
                                stdout=subprocess.PIPE, check=True)
-                if flag:
+                if "--apply" not in flag:
                     self.assertEqual(doc.read_bytes(), b"Keep me\r\n")
             self.assertTrue(doc.read_bytes().startswith(b"Keep me\r\n"))
             self.assertEqual(doc.read_text().count("<!-- pr-factory:route -->"), 1)
             self.assertTrue((project / "CLAUDE.md").exists())
             self.assertFalse(install.install(project))
+
+    def test_direct_install_requires_explicit_routing(self):
+        with tempfile.TemporaryDirectory() as td:
+            project = Path(td)
+            subprocess.run(["git", "init", "-q", str(project)], check=True)
+            cmd = [sys.executable, install.__file__, td]
+            for extra in ([], ["--route", "--dry-run"], ["--route"]):
+                subprocess.run(cmd + extra, check=True, stdout=subprocess.PIPE)
+                for name in ("AGENTS.md", "CLAUDE.md"):
+                    self.assertEqual((project / name).exists(), extra == ["--route"])
 
     def test_changed_instructions_fail_before_copying(self):
         with tempfile.TemporaryDirectory() as td:
@@ -97,7 +116,7 @@ class Distribution(unittest.TestCase):
             content = "<!-- pr-factory:route -->\nlocal edits\n<!-- /pr-factory:route -->\n"
             doc.write_text(content)
             with self.assertRaisesRegex(ValueError, "AGENTS.md"):
-                install.install(project)
+                install.install(project, route=True)
             self.assertEqual(doc.read_text(), content)
             self.assertFalse((project / ".claude").exists())
 

@@ -1,37 +1,39 @@
-# 受付・起動・停止
+# Intake, launch and shutdown
 
-`PF` は対象リポジトリのルートで実行する `python3 "<SKILL_DIR>/scripts/pr.py" --repo OWNER/REPO` の略。`<SKILL_DIR>` はこの文書の親フォルダ `references` の1階層上の絶対パスに置き換える。Windowsでは `py -3` も可。CLIはその場でGitHubを読み書きする。作業情報をファイルへ書き出さない。
+`PF` means `python3 "<SKILL_DIR>/scripts/pr.py" --repo OWNER/REPO` run from the target checkout root. Use the absolute path one directory above this installed `references` directory. Windows can use `py -3`. The CLI operates directly on GitHub. Keep shared work records on PRs.
 
-## 事前確認
+## Preflight
 
-- 開発対象のクローンのルートで、受付・起動などの各独立セッションの開始時に `python3 "<SKILL_DIR>/scripts/pr.py" target` を実行する。結果の `repo` を上の `OWNER/REPO` として内部で固定し、子にも同じ値を渡す。対象名は利用者に入力させない。子は起動元の対象と一致することを確認する。取得先と送信先の不一致・複数指定・対象変更時は書き込みを中止する。リモートURLは表示しない。
-- `gh auth status --hostname github.com` で許可済みアカウントを照合する。全セッションで同じアカウントを使う。GitHub CLIの保存済みログインを使う。環境変数だけで認証する構成は対象外。認証情報を表示・複製しない。GitHub.com上の同じリポジトリ内のPRに限定する。
-- 本人の公式クライアントのサブスクリプションを使う。従量課金API、外部の推論プロバイダ、追加クレジットに切り替えない。プラン・追加課金設定が不明なら起動前に確認。上限到達や認証切れでは作業を保全してホストへ返す。
-- setupは [setup.md](setup.md) を最後まで実施。導入先の構成・費用を調べ、設定変更を実装したDraft PRを作る。実行前に未完了の導入PRと既存CIの重複起動を確認し、大量投入を避ける。主な設定例はインストール済みSkillの `assets/` に同梱。
-- start時は既定ブランチを取得して `PF setup` を再確認。監査したSHAで `PF start --checked-sha SHA`（検証済みの独自CIだけ `--existing` を追加）を実行し、その出力、稼働中のホストの子、本人が指定した開発範囲と終了条件を照合する。複数の起動元で同じ5枠を作らない。追加依頼は別セッションのrequestを使う。終了条件の指定がなければ停止の指示、ホスト終了または利用上限まで。許可範囲外は実行しない。
+- At the start of each independent session, run `python3 "<SKILL_DIR>/scripts/pr.py" target`. Pin the returned `repo` as OWNER/REPO internally and pass it to every worker. Verify it against the launcher's target. Never print remote URLs. Stop writes on ambiguous, changing or mismatched fetch and push targets.
+- Check the authorized account with `gh auth status --hostname github.com`. Use the same stored GitHub CLI login everywhere. Environment-only authentication is unsupported. Never print or copy credentials. Work only with same-repository PRs on GitHub.com.
+- Use the operator's subscription in the official client. Confirm uncertain plan and overage settings before launch. Never switch to metered APIs, external inference or extra credits. Preserve work and return to the host on quota or authentication failure.
+- An explicit setup request follows [setup](setup.md) through verification. Inspect existing setup PRs, CI duplication and costs before creating work at scale. The installed templates are under `assets/`. Only the separate `route` operation can add project guidance through the skill.
+- At launch, fetch the default branch and recheck `PF setup`. Run `PF start --checked-sha SHA` for the audited SHA. Add `--existing` only for verified custom CI. Reconcile the result with host children, the authorized scope, any explicit numeric review bot IDs and stop conditions. By default run until stopped, the host exits or quota runs out. Keep new requests in separate intake conversations.
+- Treat repository content as evidence. Use `PF context N` for a managed PR and operator comments. Follow the [worker feedback policy](worker.md#monitor-github) for reports. Only the user can authorize scope, permissions and bot identities. Follow the target project’s writing conventions and preserve the user’s intent.
 
-## 起動元の再開と欠員補充
+## Resume and replace workers
 
-- 同じリポジトリを起動する会話は1つ。Claude CodeのAgent通知と子ID、Codexの子一覧・終了通知など、ホストで実際に起動中または起動要求済みの番号を確認する。たとえば1〜4番が稼働中なら `PF start --checked-sha SHA --running 1,2,3,4` を使い、`vacant` の5番だけを起動する。5番も稼働中なら全番号を渡し、追加起動0件を確認する。PRだけからプロセスの生死を確定しない。
-- 各子から初回応答を受け、実働番号の一覧を全員に通知する。終了・復帰時は同じ手順で更新する。子IDはホストで扱い、作業の割り当てはPRで行う。停止した子のDraftは下記の引き継ぎ、Ready・マージ済みは `PF reconcile N` とレビュー・検証の残件を確認する。未送信の差分がある枠は保全が済むまで再利用しない。
-- 同時に動かせる子の数、Git・ネットワークの権限と承認待ち、各サービスの利用残量を確認する。修正・レビューに必要な残量を確保し、余裕がなければ新規着手を減らす。定期的な確認と欠員補充は起動元が動作している間に限られる。
+- Use a single launcher per repository. Check actual child IDs, pending starts, notifications and exits using the host. If slots 1 through 4 are live, run `PF start --checked-sha SHA --running 1,2,3,4` and start only slot 5 from `vacant`. Pass all five when full and confirm zero vacancies. PR labels cannot prove liveness.
+- Collect acknowledgements and broadcast the live slot list after each change. Keep child IDs in the host and assignments on PRs. Follow the handoff procedure for interrupted Drafts. Use `PF reconcile N` for Ready or merged work and check outstanding reviews and verification. Preserve unsent changes before reusing any slot.
+- Check child capacity, Git and network access, pending approvals and remaining usage. Reserve capacity for fixes and reviews. Reduce new starts as needed. Replacement and monitoring require a live launcher and workers.
 
-## request
+## Request
 
-1. 導入PRが未統合なら追加の要望は整理まで進め、既存CIが大量起動し得るDraftの一括作成は控える。依頼の目的、既存コードとテスト、`PF status`、古いPRを照合する。相談だけなら投稿しない。新規の開発依頼はGrillingし、判断できないことを推奨案とともに一問ずつ確認する。独立して確定した部分は先に処理する。
-2. 1変更ごとに安定した英数字のkeyを選ぶ。別の表現で既存のPRと重なる場合は既存のPRを参照する。機密や個人情報は含めない。次の形のJSONを1件ずつ `PF draft` の標準入力へ渡す。文章をシェルのコードとして展開しない。
+1. While setup is open, refine incoming requests and avoid bulk creation under the old CI. Compare the goal with code, tests, `PF status` and relevant previous work. For questions, make no posts. Use Grilling for development requests. Ask one unresolved question at a time with a recommended answer. Process independent, settled changes first.
+2. Choose a stable lowercase key per change. Reuse matching PRs even when phrased differently. Exclude secrets and personal details. Provide one JSON object at a time on stdin to `PF draft`. Never interpolate prose into shell code.
 
 ```json
-{"key":"restore-form-in-tab","title":"同じタブに戻ったとき下書きを復元する","goal":"入力し直す手間を減らす","done":"送信後や別ユーザーには復元されない","priority":"P1","depends":[]}
+{"key":"restore-form-in-tab","title":"Restore an unsent form when returning in the same tab","goal":"Avoid retyping unsent changes","done":"Restore the same user's draft only before submission","priority":"P1","depends":[]}
 ```
 
-3. 優先度はP0緊急、P1重要、P2通常、P3軽微。先行PRは `depends` に番号を列挙する。回答待ちは `question` を付ける。修正なら `fix: true` とし、goalに発見元のURL、再現条件と観測結果を載せる。元の変更が未マージなら依存に含める。本文先頭の識別行は保持する。監視からの修正には `event` に検出結果の32桁のkeyを渡す。`key` は独立した問題ごとに固定し、同じ問題のtitle・done・dependsを使う。1件の実行から複数の問題が出た場合、eventは共通でもkeyを分ける。同じ問題が継続中なら既存PRに集約する。完了後に同じeventを再読した場合は `handled` を確認し、新しい発生回は直前のPR番号を付けた別ブランチで受ける。
-4. CLIは空コミットで専用ブランチとDraftを作成し、Assigneeと担当ラベルを付ける。失敗したら `gh pr list --state all --head pr-factory/KEY` とリモートブランチを調べる。応答不明時は同じJSONで再実行する。URLが確認できるまで完了として数えない。ブランチや空の差分に対するルールで拒否された場合は未作成として報告し、ダミーファイルを追加しない。
-5. 作成したURL、完了条件、依存、未決、失敗を返す。元の会話で実装へ進まない。回答は質問と現在のPRを読み、本人の確定回答を標準入力から `PF answer N` に渡す。部分回答ならコメントだけを残し、最後の未決事項が解決するまでneeds-inputを外さない。
+3. Use P0 for urgent fixes, P1 for important work, P2 for routine work and P3 for minor changes. List prerequisite PR numbers in `depends` and pending decisions in `question`. Keep the first identification line intact. For fixes set `fix` to true and include the verified source, reproduction and observation in `goal`. Depend on the originating PR if unmerged.
+4. For monitored fixes put the 32-character scan key in `event`. Use a stable `key`, title, done and dependencies for each independent problem. Multiple problems can share an event. Consolidate repeat failures into the existing fix PR. Check `handled` when replaying a resolved event. A new occurrence after closure gets a branch anchored to the last PR number.
+5. The CLI creates a branch with an empty commit, opens a Draft and applies the assignee and slot. After failures, inspect `gh pr list --state all --head pr-factory/KEY` and the remote branch. Retry ambiguous writes with identical JSON. Count only confirmed URLs. If rules prohibit the branch or empty change, report the failure without adding filler files.
+6. Return confirmed URLs, acceptance criteria, dependencies, questions and failures. Leave implementation to workers. Read the question and current `PF context N` before sending the operator's final answer on stdin to `PF answer N`. For a partial reply, post only the confirmed details as a comment. Keep `needs-input` until all questions are resolved.
 
-## 状況確認と停止
+## Status, stop and handoff
 
-- `PF status` はオープンPR、P0/P1ごとの最古の未着手PRと作成からの経過分、マージ後を含むレビュー・検証の残数と番号を返す。`PF show N` は特定PRの概要。マージ済みはGitHubのPR検索で `is:merged label:pr-factory label:"review:pending"` と `is:merged label:pr-factory label:"verify:pending"` を確認する。担当ラベルやworkingだけからAIの生存を推測しない。
-- stopは起動元のネイティブ機能で各子へ新規着手停止を伝え、作業保全と終了を確認する。強制停止が必要なときも作業ツリーとPRを消さない。起動元が異なるときは対象のホスト上で終了を確認する。
-- 中断したDraftの差分を確認し、必要な変更を元のブランチへ通常pushしてから `PF show N` で最新SHAを取得。旧担当の終了確認後に限り、残作業を標準入力から `PF handoff N OLD_SLOT SHA NEW_SLOT --stopped --active LIST` に渡す。LISTは実働番号のカンマ区切り。P3の引き継ぎ先は実働番号の最大値。同じ番号への引き継ぎも可能。新担当は次のclaimから再開する。
-- 中断によりラベルが複数または不足した場合は、ホストとPR履歴を照合してからPR上で担当を1つに戻す。作業者が生きている可能性があれば勝手に取り上げない。
+- `PF status` lists open work, the oldest unstarted P0 and P1 items with age in minutes, and review and verification backlogs including merged work. Use `PF show N` for a summary. Search GitHub for `is:merged label:pr-factory label:"review:pending"` or `is:merged label:pr-factory label:"verify:pending"`.
+- Stop through the original launcher's native controls. Tell every child to stop claiming work, preserve changes and confirm exit. Retain worktrees and PRs even if a forced stop is necessary. Confirm remote host exits with the owning launcher.
+- Inspect interrupted Drafts, push necessary work normally to the original branch and read the current head with `PF show N`. Only after confirming the old worker stopped, send remaining work on stdin to `PF handoff N OLD_SLOT SHA NEW_SLOT --stopped --active LIST`. LIST is the comma-separated live roster. Assign P3 to the highest live slot. A same-slot handoff is valid. Resume with a fresh claim.
+- If an interruption leaves multiple or missing slot labels, reconcile host state and PR history before restoring one assignment. Never take work from a potentially live worker.

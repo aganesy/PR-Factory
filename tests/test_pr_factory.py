@@ -212,6 +212,19 @@ class Repository(unittest.TestCase):
             self.assertIn(str(pf.SKILL_DIR / "references/worker.md"), prompt)
             self.assertIn(str(pf.SKILL_DIR / "scripts/pr.py"), prompt)
             self.assertIn(str(Path.cwd()), prompt)
+            self.assertIn("operator-only feedback", prompt)
+
+    def test_launch_binds_explicit_review_bots_to_every_worker(self):
+        cmd = ["pr.py", "--repo", REPO, "start", "--checked-sha", git("rev-parse", "HEAD"),
+               "--existing", "--review-bot-id", "27", "--review-bot-id", "82"]
+        with patch.object(sys, "argv", cmd):
+            prompts = pf.main(pf.args())["prompts"]
+        self.assertEqual(5, len(prompts))
+        for prompt in prompts:
+            self.assertIn("--review-bot-id 27 --review-bot-id 82", prompt)
+        with patch.object(sys, "argv", cmd + ["--review-bot-id", "0"]):
+            with self.assertRaisesRegex(pf.Error, "positive"):
+                pf.main(pf.args())
 
     def test_install_and_discovery(self):
         Path("AGENTS.md").write_text("Keep this\n")
@@ -387,9 +400,9 @@ class Repository(unittest.TestCase):
     def test_post_merge_comment_and_ci_failure(self):
         self.f.draft(spec(1))
         self.hub.merge(1)
-        self.hub.events.append(dict(issue_url="issues/1", html_url="discussion", updated_at="now"))
+        self.hub.events.append(dict(issue_url="issues/1", id=42, user={"login": ME}, updated_at="now"))
         result = self.f.scan("2020-01-01T00:00:00Z")
-        self.assertEqual(result["events"][0]["url"], "discussion")
+        self.assertEqual(result["events"][0]["id"], 42)
         self.assertEqual(result["failed_runs"][0]["name"], "nightly")
 
     def test_pagination(self):

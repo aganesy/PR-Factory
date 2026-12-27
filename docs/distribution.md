@@ -1,26 +1,24 @@
-# PR-Factory の配布と検証
+# Distribution and verification
 
-## 配布単位
+Keep all runtime files in the [self-contained skill](../plugins/pr-factory/skills/pr-factory/). Resolve references against the installation. Run Git and the GitHub CLI from the target project.
 
-[plugins/pr-factory](../plugins/pr-factory/) が両ホスト共通のプラグインです。Skillを単体で導入しても使えるように、実行に必要なファイルを [skills/pr-factory](../plugins/pr-factory/skills/pr-factory/) に収めています。参照先はインストール先から解決し、GitとGitHub CLIは開発対象の作業コピーで実行します。
-
-| ファイル | 用途 |
+| Source | Responsibility |
 | --- | --- |
-| [plugin.json](../plugins/pr-factory/plugin.json) | 製品名、バージョン、配布者、紹介文、アイコンの定義元 |
-| [.claude-plugin/marketplace.json](../.claude-plugin/marketplace.json) | Claude Code向けの配布カタログ |
-| [.agents/plugins/marketplace.json](../.agents/plugins/marketplace.json) | Codex向けの配布カタログ |
-| [skills.sh.json](../skills.sh.json) | Skills CLIで検索するディレクトリ |
-| [SKILL.md](../plugins/pr-factory/skills/pr-factory/SKILL.md) | 起動、受付、状況確認、停止の共通入口 |
-| [references](../plugins/pr-factory/skills/pr-factory/references/) | 必要なときに読み込む受付と作業の手順 |
-| [scripts](../plugins/pr-factory/skills/pr-factory/scripts/) | GitHubの操作と、任意のプロジェクト指示の追加 |
-| [commands](../plugins/pr-factory/commands/) | Claude Codeから短い名前で各操作を呼ぶための入口 |
-| [examples](../examples/) | セットアップ用のGitHub Actions定義。ビルド時にSkillの `assets/` に同期する |
+| [plugin.json](../plugins/pr-factory/plugin.json) | Name, version, publisher, description and icon |
+| [.claude-plugin/marketplace.json](../.claude-plugin/marketplace.json) | Claude Code marketplace |
+| [.agents/plugins/marketplace.json](../.agents/plugins/marketplace.json) | Codex marketplace |
+| [skills.sh.json](../skills.sh.json) | Skills CLI discovery paths |
+| [SKILL.md](../plugins/pr-factory/skills/pr-factory/SKILL.md) | Shared entry point |
+| [references](../plugins/pr-factory/skills/pr-factory/references/) | Intake, setup and worker procedures loaded on demand |
+| [scripts](../plugins/pr-factory/skills/pr-factory/scripts/) | GitHub operations, feedback filtering and opt-in routing |
+| [commands](../plugins/pr-factory/commands/) | Claude Code command wrappers |
+| [examples](../examples/) | GitHub Actions templates synchronized into the skill's `assets/` |
 
-共通のSkillからClaude CodeのAgentとCodexのサブエージェントを使い分けます。起動時に子へ渡す作業手順とスクリプトの絶対パスは、インストール先のファイルから算出します。対象プロジェクトの同名ファイルは読み込みません。
+The same skill coordinates Claude Code agents or Codex subagents. The launcher resolves absolute paths to its installed guides and helpers. Never substitute files from a PR.
 
-## 直接導入
+## Direct installation
 
-公開カタログを経由せずに両ホストのプロジェクトSkillとして配置する場合は、次の手順を使います。
+To copy a project skill for both hosts without a marketplace, run
 
 ```bash
 git clone https://github.com/aganesy/PR-Factory.git
@@ -28,13 +26,13 @@ python3 PR-Factory/install.py /path/to/project --dry-run
 python3 PR-Factory/install.py /path/to/project
 ```
 
-Windowsでは `python3` を `py -3` に置き換えられます。インストーラーは `.agents/skills/pr-factory/` と `.claude/skills/pr-factory/` に必要なファイルをコピーします。`--no-route` を指定すると `AGENTS.md` と `CLAUDE.md` は変更しません。
+Windows can use `py -3`. The installer copies files into `.agents/skills/pr-factory/` and `.claude/skills/pr-factory/`. By default it leaves `AGENTS.md` and `CLAUDE.md` untouched. Use `--route --dry-run` to preview the affected paths and `--route` only to opt in to both routing blocks. The standalone `scripts/route.py` also previews by default and writes only with `--apply`.
 
-導入先に同じ内容のファイルがあればそのまま使います。SkillのファイルやPR-Factoryの指示ブロックに差分がある場合は、どのファイルにも書き込まずに終了します。
+The installer reuses identical files. A differing skill file or a conflicting requested routing block stops installation before any write. Preserve local changes before updating manually.
 
-## パッケージの生成と検証
+## Generate and validate packages
 
-Codexは共通の [plugin.json](../plugins/pr-factory/plugin.json) を読み込みます。[tools/package.py](../tools/package.py) はこの定義からClaude Code用のマニフェストと両ホストのカタログを生成します。Claude Code用のコマンドは同じスクリプトの `COMMANDS` で管理します。
+Codex reads [plugin.json](../plugins/pr-factory/plugin.json). [tools/package.py](../tools/package.py) derives the Claude Code manifest and both catalogs from it. Its `COMMANDS` table defines the Claude Code commands.
 
 ```bash
 python3 tools/package.py --sync
@@ -45,15 +43,15 @@ claude plugin validate plugins/pr-factory --strict --profile directory
 python3 tools/package.py --build
 ```
 
-バージョン、参照先、アイコン、配布ファイルの整合性を確認し、固定順序と固定時刻で次のZIPを `dist/` に生成します。ビルドに必要なのはPythonの標準ライブラリのみです。
+The standard-library builder checks versions, references, icons and file lists. It uses stable file ordering and timestamps under `dist/`.
 
-| ファイル | ZIPのルート |
+| File | Contents at the ZIP root |
 | --- | --- |
-| `pr-factory-portable-<version>.zip` | OpenAI向けの情報を含む共通の `plugin.json` と `skills/` |
-| `pr-factory-claude-<version>.zip` | `.claude-plugin/plugin.json`、`commands/`、`skills/` |
-| `pr-factory-skill-<version>.zip` | `SKILL.md`、`references/`、`scripts/`、`assets/` |
+| `pr-factory-portable-<version>.zip` | Shared `plugin.json` with OpenAI metadata and `skills/` |
+| `pr-factory-claude-<version>.zip` | `.claude-plugin/plugin.json`, `commands/` and `skills/` |
+| `pr-factory-skill-<version>.zip` | `SKILL.md`, `references/`, `scripts/` and `assets/` |
 
-カタログ登録をローカルで確認するには、テスト用のプロファイルで以下を実行します。
+For a local discovery check, run the following in a test profile.
 
 ```bash
 claude plugin marketplace add .
@@ -65,31 +63,31 @@ codex plugin list --marketplace aganesy --json
 npx skills add . --list
 ```
 
-## 配布範囲と権限
+## Distribution scope and permissions
 
-GitHubを配布元にするカタログです。各社の公式ディレクトリへの掲載には別途申請と審査があります。ビルドやテストは申請、外部公開、リリース作成を行いません。
+The repository serves the marketplaces. Official directories handle their own submissions and reviews. Local builds and tests never submit or publish anything.
 
-プラグインに常駐サービス、認証情報、独自のテレメトリー、ホストの権限を広げるフックは含めません。GitHubへの投稿は対象リポジトリの公開範囲に従います。非公開情報や認証情報をPRに含めず、テストコマンドを実行する前に対象コードを確認してください。
+PR-Factory has no resident service, embedded credentials, private telemetry or privilege-expanding hooks. GitHub posts inherit repository visibility. Keep sensitive information out of PRs. Review project code before running tests. The default feedback policy withholds external comment text from workers. See [feedback and permissions](../README.md#feedback-and-permissions).
 
-## 配布仕様
+## Specifications
 
-- [Claude Code のマーケットプレイス](https://code.claude.com/docs/en/plugins/create-marketplace)
-- [OpenAI のプラグイン構成とカタログ](https://developers.openai.com/plugins/build/plugins)
-- [Agent Plugins のマニフェスト](https://agent-plugins.org/schemas/1.0.0/plugin.schema.json)
+- [Claude Code marketplaces](https://code.claude.com/docs/en/plugins/create-marketplace)
+- [OpenAI plugin layout and catalogs](https://developers.openai.com/plugins/build/plugins)
+- [Agent Plugins manifest](https://agent-plugins.org/schemas/1.0.0/plugin.schema.json)
 - [Skills CLI](https://github.com/vercel-labs/skills)
 
-## PR-Factory本体の公開
+## Publish PR-Factory
 
-配布する変更をまとめ、`plugins/pr-factory/plugin.json` の `version` を新しい `X.Y.Z` に上げます。`python3 tools/package.py --sync` で生成したカタログとマニフェストも同じコミットに含めます。[Release PR-Factory](../.github/workflows/release.yml) は `main` にバージョン変更が入ると起動します。同じ版の説明文変更だけでは公開しません。未公開の版は [Actions](https://github.com/aganesy/PR-Factory/actions/workflows/release.yml) の Run workflow で `main` を選んで実行できます。通常の開発PRでは本体の公開処理は行いません。
+Bump `version` in `plugins/pr-factory/plugin.json` to a new `X.Y.Z`. Run `python3 tools/package.py --sync` and commit the generated catalogs and manifest together. [Release PR-Factory](../.github/workflows/release.yml) runs when the manifest changes on `main`. A push with an unchanged version skips publication. To release an unpublished version manually, select `main` under **Run workflow** in [Actions](https://github.com/aganesy/PR-Factory/actions/workflows/release.yml). Ordinary PRs do not trigger publication.
 
-1. 読み取り権限のジョブで起動時のSHAを取得します。`python3 tools/test_all.py` で全自動テストと5並列×20巡の動作試験を実行します。テスト失敗、未実行、スキップ、想定失敗も公開を止めます。試験にはGit、Bash、jq、PyYAML、sha256sum、cmpが必要です。
-2. 同じ作業ツリーからZIPを3種類生成してSHA256SUMSを付けます。書き込み権限のある公開ジョブは検証成功時だけ実行し、同じ実行の成果物とハッシュを照合します。既存タグの再利用、古い版への巻き戻し、検証中に進んだmainへの公開を防ぎます。
-3. GitHub Releasesで `vX.Y.Z` と3種類のZIP、SHA256SUMSを公開してから `stable` を早送りで更新します。導入先のCI/CD構成は変更しません。既定ブランチから直接導入すると開発中の変更も入るため、検証済みの版が必要な場合はリリース成果物か `stable` を指定してください。
+1. The read-only job checks out the event SHA. `python3 tools/test_all.py` runs all tests and a 20-round simulation with five parallel workers. Missing, skipped, failed and expected-failure tests block publication. Verification needs Git, Bash, jq, PyYAML, sha256sum and cmp.
+2. Build three ZIPs from that checkout and generate `SHA256SUMS`. The write-enabled job runs only on success and verifies artifacts from the same run. It checks the main SHA and refuses existing tags or version rollback.
+3. Publish `vX.Y.Z`, the ZIPs and `SHA256SUMS` on GitHub Releases, then fast-forward `stable`. This leaves downstream CI/CD unchanged. The default branch may contain work in progress. Use release assets or `stable` for a tested revision.
 
-失敗時は実行ログと公開状況を確認します。公開前にmainが進んだ場合は最新のmainから手動で再実行します。公開済みのタグとファイルは上書きしません。公開後にstableの更新だけ失敗した場合はタグのSHAと配布物を確かめ、同じSHAまでstableを早送りしてください。
+On failure check the logs and release state. If `main` advanced before publication, rerun manually on current `main`. Never overwrite published tags or files. If only the `stable` update failed, verify the tag and assets, then fast-forward `stable` to that SHA.
 
-### ディレクトリ
+### Directory metadata
 
-- Anthropicはリポジトリ `aganesy/PR-Factory`、サブフォルダ `plugins/pr-factory`、追跡ブランチ `stable` を指定します。Pythonスクリプトを含むため、申請する組織のVerified資格を確認してください。
-- OpenAIへの申請は `pr-factory-portable-X.Y.Z.zip` を使います。ローカル環境が必要で、MCPサーバーは含みません。公式ディレクトリの審査と更新は公開ワークフローとは別に行います。
-- Skills CLIが参照するパスは `skills.sh.json` で定義しています。skills.shの検索結果への反映はサービス側の処理に依存します。
+- For Anthropic, the repository is `aganesy/PR-Factory`, the subdirectory is `plugins/pr-factory` and the release branch is `stable`. Check applicable organization verification requirements for bundled Python scripts.
+- For OpenAI, the portable package is `pr-factory-portable-X.Y.Z.zip`. It requires a local executor and includes no MCP server. Directory review and updates are separate from the release workflow.
+- `skills.sh.json` specifies Skills CLI discovery paths. The service controls indexing and audit timing.

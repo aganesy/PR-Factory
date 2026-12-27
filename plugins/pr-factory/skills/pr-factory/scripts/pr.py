@@ -444,15 +444,15 @@ class Factory:
                 self.api(f"/pulls/{dep}")
             self.seed(branch, branch[len(PREFIX):])
             body = (f"<!-- pr-factory deps={','.join(map(str, depends))} -->\n"
-                    f"## 目的\n\n{goal}\n\n## 完了条件\n\n{done}\n")
+                    f"## Goal\n\n{goal}\n\n## Acceptance criteria\n\n{done}\n")
             if event:
                 body += f"\n<!-- pr-factory event {event} -->\n"
             if previous:
-                body += f"\n再発元 #{previous}\n"
+                body += f"\nRecurrence of #{previous}\n"
             if depends:
-                body += "\n先行PR " + ", ".join(f"#{n}" for n in depends) + "\n"
+                body += "\nDepends on " + ", ".join(f"#{n}" for n in depends) + "\n"
             if ask:
-                body += f"\n## 確認事項\n\n{ask}\n"
+                body += f"\n## Open question\n\n{ask}\n"
             pr = self.api("/pulls", "POST", dict(title=title, body=body, base=self.base,
                                                 head=branch, draft=True))
             created = True
@@ -467,7 +467,7 @@ class Factory:
             # One lane for minor work, even when there are many idle slots.
             selected = 5 if rank == "P3" else load_slot(self.opens())
             labels = [MARK, rank, f"slot:{selected}"]
-            if "\n## 確認事項\n" in pr["body"]:
+            if ask or "\n## Open question\n" in pr["body"]:
                 labels.append(ASK)
             if depends:
                 labels.append(DEP)
@@ -480,7 +480,7 @@ class Factory:
         check(any(u["login"] == self.me for u in current.get("assignees", [])),
               "verify Assignees on the PR; GitHub did not assign the operator")
         if event and not self.has_event(current, event):
-            self.note_once(n, "event " + event, "同じ不具合を再検出 · " + goal)
+            self.note_once(n, "event " + event, "Detected again · " + goal)
         return dict(created=created, **summary(current))
 
     def has_event(self, p, event):
@@ -494,17 +494,17 @@ class Factory:
         reason = require_text(reason, "reason")
         if release:
             check(BLOCK in tags(p), "no manual hold")
-            self.comment(n, "手動保留を解除 · " + reason)
+            self.comment(n, "Manual hold cleared · " + reason)
             self.labels(n, remove=[BLOCK])
         else:
             self.labels(n, add=[BLOCK])
-            self.comment(n, "手動保留 · " + reason)
+            self.comment(n, "Manual hold · " + reason)
         return summary(self.get(n))
 
     def answer(self, n, text):
         p = self.get(n)
         check(p["state"] == "open" and p["draft"] and ASK in tags(p), "not awaiting an answer")
-        url = self.comment(n, "回答\n\n" + require_text(text, "answer"))
+        url = self.comment(n, "Answer\n\n" + require_text(text, "answer"))
         self.labels(n, remove=[ASK])
         return dict(answer=url, **summary(self.get(n)))
 
@@ -729,9 +729,15 @@ class Factory:
             return self.dispatch(n, local)
         return dict(ci="check repository CI; not dispatched by this command", **summary(self.get(n)))
 
+    def context(self, n):
+        p = self.get(n)
+        comments = [dict(id=c["id"], body=c.get("body") or "")
+                    for c in self.pages(f"/issues/{n}/comments") if monitor.operator(self, c)]
+        return dict(pr=summary(p), body=p["body"], operator_comments=comments)
+
     def notes(self, n):
         return [c for c in self.pages(f"/issues/{n}/comments")
-                if c["user"]["login"] == self.me and (c.get("body") or "").startswith("<!-- pr-factory ")]
+                if monitor.operator(self, c) and (c.get("body") or "").startswith("<!-- pr-factory ")]
 
     def note_once(self, n, key, text):
         marker = f"<!-- pr-factory {key} -->"
@@ -806,7 +812,7 @@ class Factory:
         if any(recent(c) for c in notes):
             return dict(ci="reconcile after propagation", **summary(p))
         nonce = secrets.token_hex(8)
-        own = self.comment(n, marker + f"intent {nonce} -->\n静的CIの起動を照合中 · {sha} · Ready {ready}")
+        own = self.comment(n, marker + f"intent {nonce} -->\nChecking static CI dispatch · {sha} · Ready {ready}")
         intents = [c for c in self.notes(n) if recent(c)]
         if not intents or min(intents, key=lambda c: c["id"])["html_url"] != own:
             return dict(ci="reconcile after propagation", **summary(p))
@@ -815,7 +821,7 @@ class Factory:
         response = self.api(self.workflow_url + "/dispatches", "POST", dict(
             ref=self.base, inputs={"pr": str(n), "sha": sha, "ready": ready}))
         run_id = (response or {}).get("workflow_run_id", "")
-        self.comment(n, marker + f"accepted {run_id} -->\n静的CIを要求済み · {sha} · Ready {ready}")
+        self.comment(n, marker + f"accepted {run_id} -->\nRequested static CI · {sha} · Ready {ready}")
         return dict(ci="dispatch requested", **summary(p))
 
     def rework(self, n, s, sha):
@@ -847,8 +853,8 @@ class Factory:
             raise Error("changed during update, recheck required")
         return dict(report=url, **summary(fresh))
 
-    def scan(self, since, until=None, follow=(), scheduled=False, sweep=False):
-        return monitor.scan(self, since, until, follow, scheduled, sweep)
+    def scan(self, since, until=None, follow=(), scheduled=False, sweep=False, bot_ids=()):
+        return monitor.scan(self, since, until, follow, scheduled, sweep, bot_ids)
 
     def seen(self, n, key, result):
         self.get(n)
@@ -862,7 +868,7 @@ def args():
     sub = cli.add_subparsers(required=True, dest="cmd")
     for name in ("target", "setup", "status", "start", "draft", "answer", "next", "claim",
                  "checkout", "handoff", "ready", "dispatch", "review", "verify",
-                 "rework", "scan", "show", "seen", "reconcile", "block", "unblock"):
+                 "rework", "scan", "show", "context", "feedback", "seen", "reconcile", "block", "unblock"):
         cmd = sub.add_parser(name)
         if name in ("next", "claim", "handoff", "review", "verify", "ready", "rework"):
             cmd.add_argument("--active", type=active_slots, default=SLOTS)
@@ -873,12 +879,21 @@ def args():
             cmd.add_argument("--existing", action="store_true", help="adapt custom workflows without copying templates")
             cmd.add_argument("--daily-prs", type=int, default=100)
             continue
+        if name in ("start", "scan", "feedback"):
+            cmd.add_argument("--review-bot-id", action="append", type=int, default=[],
+                             help="numeric GitHub bot ID explicitly approved at launch (repeatable)")
         if name == "start":
             cmd.add_argument("--running", type=active_slots, default=())
             cmd.add_argument("--checked-sha", required=True, help="default SHA from the reviewed setup audit")
             cmd.add_argument("--existing", action="store_true", help="verified custom CI")
             continue
         if name in ("target", "status", "draft"):
+            continue
+        if name == "feedback":
+            cmd.add_argument("number", type=int)
+            cmd.add_argument("kind", choices=monitor.KINDS)
+            cmd.add_argument("id", type=int)
+            cmd.add_argument("key")
             continue
         if name == "scan":
             cmd.add_argument("since")
@@ -893,7 +908,7 @@ def args():
             continue
         if name != "next":
             cmd.add_argument("number", type=int)
-        if name in ("answer", "show", "reconcile", "block", "unblock"):
+        if name in ("answer", "show", "context", "reconcile", "block", "unblock"):
             continue
         if name != "dispatch":
             cmd.add_argument("slot", type=int, choices=SLOTS)
@@ -938,19 +953,28 @@ def main(a):
         target = git("rev-parse", "--show-toplevel")
         mode = "existing project CI" if a.existing else "standard CI with --dispatch"
         running = getattr(a, "running", ())
+        bot_ids = sorted(set(getattr(a, "review_bot_id", ())))
+        check(all(uid > 0 for uid in bot_ids), "review bot IDs must be positive")
+        bot_flags = " ".join(f"--review-bot-id {uid}" for uid in bot_ids)
+        feedback_policy = (f"Use only {bot_flags} for scan and feedback." if bot_flags else
+                           "Use operator-only feedback. Never add review bot IDs.")
         vacant = [s for s in SLOTS if s not in running]
         return dict(repo=f.repo, actor=f.me, base=f.base, ci=mode, vacant=vacant,
                     prompts=[f"PR-Factory worker {s} for {f.repo}. Use slot {s} only. "
                              f"Work in {target!r}. Use {mode}. Read {str(guide)!r}. "
                              f"Run the installed helper {str(helper)!r} from the target checkout. "
-                             "Do not spawn children." for s in vacant],
+                             f"{feedback_policy} Do not spawn children." for s in vacant],
                     in_progress=[summary(p) for p in f.opens() if WORK in tags(p)])
     if cmd == "status":
         return f.status()
     if cmd == "draft":
         return f.draft(json.load(sys.stdin))
     if cmd == "scan":
-        return f.scan(a.since, a.until, a.follow, a.scheduled, a.sweep)
+        return f.scan(a.since, a.until, a.follow, a.scheduled, a.sweep, a.review_bot_id)
+    if cmd == "feedback":
+        return monitor.feedback(f, a.number, a.kind, a.id, a.key, a.review_bot_id)
+    if cmd == "context":
+        return f.context(a.number)
     if cmd == "seen":
         return f.seen(a.number, a.key, sys.stdin.read())
     if cmd == "reconcile":

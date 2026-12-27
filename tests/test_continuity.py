@@ -41,7 +41,7 @@ class Continuity(unittest.TestCase):
         self.assertEqual(out["dependency_and_manual_block"]["selected"], "idle")
         self.assertTrue(out["dependency_and_manual_block"]["after"])
         scan = out["scan_edited_review_long_run"]["short_window"]
-        self.assertEqual([x["url"] for x in scan["events"]], ["review"])
+        self.assertEqual([x["kind"] for x in scan["events"]], ["review"])
         self.assertEqual([x["url"] for x in scan["failed_runs"]], ["night"])
 
     def test_waiting_cost_and_distinct_dependency_batch(self):
@@ -193,7 +193,7 @@ class Continuity(unittest.TestCase):
             f.draft(t.spec(1))
             hub.merge(1)
             api = f.api
-            review = dict(submitted_at="2025-01-01T00:00:00Z", body="first", html_url="one", id=2)
+            review = dict(user={"login": t.ME}, submitted_at="2025-01-01T00:00:00Z", body="first", html_url="one", id=2)
             def answer(path, *args):
                 return [review] if path.startswith("/pulls/1/reviews?") else api(path, *args)
             with patch.object(f, "api", answer):
@@ -272,7 +272,7 @@ class Continuity(unittest.TestCase):
                     self.assertIn("page=3&", path)
                     return api(path.replace("page=3&", "page=1&")) * 100
                 if path.startswith("/pulls/1/reviews?"):
-                    return [dict(submitted_at="2025-01-01T00:00:00Z", body="edited", html_url="one")]
+                    return [dict(id=7, user={"login": t.ME}, submitted_at="2025-01-01T00:00:00Z", body="edited", html_url="one")]
                 return api(path, *args)
             with patch.object(f, "api", answer):
                 result = f.scan("2025-01-02T00:00:00Z", sweep=3)

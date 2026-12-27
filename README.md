@@ -1,24 +1,20 @@
 # PR-Factory
 
-**個人開発で、毎日100件の小さなPRをマージできる開発体制を目指す。**
+**A development architecture for solo developers aiming to merge 100 small pull requests a day.**
 
-PR-Factory は、複数のAIが並行して開発し、小さな変更を継続的に `main` に取り込み、見つかった問題を次のPRで直す開発アーキテクチャです。
+AI workers make changes in parallel, integrate them into `main` continuously and fix problems in follow-up PRs. This repository distributes the architecture as a skill that Claude Code and Codex can run.
 
-**このリポジトリの役割** は、PR-Factory のアーキテクチャをAIが実行可能なSkillにして配布することです。
+[Install](#installation) · [Principles](#principles) · [Workflow](#from-request-to-release) · [Architecture](#runtime-architecture) · [CI/CD](#cicd) · [Monitoring](#post-merge-monitoring) · [License](#license)
 
-> 実運用前に、検証用のリポジトリで権限、CI、マージの動作を確認してください。
+> Try the workflow in a test repository first. Verify permissions, CI costs and merge behavior before starting at scale.
 
-[導入方法](#導入方法) · [基本原則](#基本原則) · [開発フロー](#要望からリリースまでの流れ) · [実行アーキテクチャ](#実行アーキテクチャ) · [CI/CD](#cicd-の構成) · [マージ後の監視](#マージ後も問題を追い続ける) · [ライセンス](#ライセンス)
+## Installation
 
-## 導入方法
-
-**Claude Code、Codex、Skills CLIのいずれかで導入できます。** 同じホストに複数の方法でインストールすると、同じSkillが重複して表示されることがあります。配布元はこのGitHubリポジトリです。
-
-実行にはPython 3.10以上、Git、ログイン済みのGitHub CLI（`gh auth login`）が必要です。CLIに保存された認証を使用します。環境変数だけに設定したトークンは引き継ぎません。開発対象のGitHub.comリポジトリで、本人のアカウントにブランチ、PR、ラベルの書き込み権限が必要です。`origin` の取得先と送信先は同じリポジトリにします。
+Choose one installation method per host to avoid duplicate skills. You need Python 3.10+, Git and a stored GitHub CLI login (`gh auth login`). The helper does not forward environment-only credentials. The same account must be able to write branches, labels and PRs in the target GitHub.com repository. Use a single `origin` with matching fetch and push destinations.
 
 ### Claude Code
 
-Claude Codeの会話で実行します。
+In a Claude Code conversation, run
 
 ```text
 /plugin marketplace add aganesy/PR-Factory
@@ -28,7 +24,7 @@ Claude Codeの会話で実行します。
 
 ### Codex
 
-ターミナルで実行してから、開発対象のリポジトリで新しい会話を開きます。
+Run these commands in your terminal, then open a new conversation in the target repository.
 
 ```bash
 codex plugin marketplace add aganesy/PR-Factory
@@ -36,240 +32,229 @@ codex plugin add pr-factory@aganesy
 codex plugin list --marketplace aganesy
 ```
 
-### Skills CLIでSkill単体を導入
+### Standalone skill
 
-開発対象のリポジトリで実行します。Claude CodeとCodexの両方に同じ[Skill](plugins/pr-factory/skills/pr-factory/SKILL.md)を配置します。
+Run the Skills CLI from your target checkout to copy the [skill](plugins/pr-factory/skills/pr-factory/SKILL.md) into both hosts.
 
 ```bash
 npx skills add aganesy/PR-Factory --skill pr-factory --agent claude-code codex --copy
 ```
 
-Pythonで両ホストに直接配置する手順は[直接導入](docs/distribution.md#直接導入)を参照してください。
+Alternatively, use the [direct Python installer](docs/distribution.md#direct-installation).
 
-### 使い方
+### Usage
 
-開発対象をクローンしたディレクトリのルートで会話を開き、初回にsetupを実行します。対象は `origin` から自動判定します。取得先と送信先が単一の同じGitHub.comリポジトリを指すことを確認し、起動中はその対象に固定します。導入PRをマージし、設定と実行結果を再確認してからstartを実行してください。
+Start at the root of your target clone. PR-Factory detects the repository from `origin` and pins it for the run. Run setup, merge any necessary setup PR under your existing rules and verify the result before launching workers.
 
-| 操作 | Claude Codeのプラグイン | Codexのプラグイン |
+| Operation | Claude Code plugin | Codex plugin |
 | --- | --- | --- |
-| CI/CDの調査と導入PRの作成 | `/pr-factory:setup` | `$pr-factory:pr-factory setup` |
-| 最大5枠を起動 | `/pr-factory:start 入力フォームの改善` | `$pr-factory:pr-factory start 入力フォームの改善` |
-| 別の会話から依頼 | `/pr-factory:request 途中の下書きを復元したい` | `$pr-factory:pr-factory request 途中の下書きを復元したい` |
-| 質問に回答 | `/pr-factory:answer 42 同じタブに限定` | `$pr-factory:pr-factory answer 42 同じタブに限定` |
-| 状況確認 | `/pr-factory:status` | `$pr-factory:pr-factory status` |
-| 起動元で停止 | `/pr-factory:stop` | `$pr-factory:pr-factory stop` |
-| 通常の開発依頼も受付に誘導 | `/pr-factory:route` | `$pr-factory:pr-factory route` |
+| Audit CI/CD and prepare a setup PR | `/pr-factory:setup` | `$pr-factory:pr-factory setup` |
+| Start up to five workers | `/pr-factory:start Improve the input form` | `$pr-factory:pr-factory start Improve the input form` |
+| Add a request in another session | `/pr-factory:request Restore unsent drafts` | `$pr-factory:pr-factory request Restore unsent drafts` |
+| Answer an open question | `/pr-factory:answer 42 Same tab only` | `$pr-factory:pr-factory answer 42 Same tab only` |
+| Check progress | `/pr-factory:status` | `$pr-factory:pr-factory status` |
+| Stop from the launcher | `/pr-factory:stop` | `$pr-factory:pr-factory stop` |
+| Opt in to routing ordinary requests | `/pr-factory:route` | `$pr-factory:pr-factory route` |
 
-Codexでは `$` からインストール済みのPR-Factoryを選択できます。Skill単体の場合は、Claude Codeで `/pr-factory request ...`、Codexで `$pr-factory request ...` のように操作名をスペースで続けます。
+In Codex, use `$` to select the installed skill. For a standalone installation, use `/pr-factory request ...` in Claude Code or `$pr-factory request ...` in Codex.
 
-プラグインを追加しただけでは対象リポジトリにファイルを書き込みません。通常の開発依頼にも受付手順を適用する場合だけ `route` を実行し、`AGENTS.md` と `CLAUDE.md` への追記を確認します。手順を確実に指定するには `request` を使います。
+Installing the plugin leaves project instructions unchanged. Use `request` to invoke intake explicitly. The optional `route` operation previews the target paths and appends an intake block to `AGENTS.md` and `CLAUDE.md`. Setup cannot publish changes to either file.
 
-起動元とは別に5つの子を許可できるホストを想定します。実際の並列数と継続時間は、ホストの上限、権限、契約の残量に依存します。リポジトリごとに起動元は1つとし、別の会話からは追加依頼を送れます。起動元はホストの子IDと初回応答で稼働を確認し、欠員が出たら残りのセッションへ知らせ、停止を確認した枠だけを補充します。
+Keep one launcher open per repository. It uses native child IDs and acknowledgements to confirm the active roster and replaces only confirmed vacancies. Other conversations can submit requests. Five workers require capacity for five children in addition to the launcher. Host limits, permissions and subscription usage determine actual concurrency and duration.
 
-### setupで導入先を整える
+### Set up a project
 
-**setupは既定ブランチのCI/CDと実行コストを調べ、必要な構成変更を実装したDraft PRを作ります。** セットアップのYAML解析にはPyYAML 6、標準構成の構文確認にはBashを使います。[実際のセットアップ手順](plugins/pr-factory/skills/pr-factory/references/setup.md)と[調査・PR作成の処理](plugins/pr-factory/skills/pr-factory/scripts/setup_ci.py)をSkillに同梱しています。
+The [setup guide](plugins/pr-factory/skills/pr-factory/references/setup.md) and [helper](plugins/pr-factory/skills/pr-factory/scripts/setup_ci.py) adapt CI/CD to the project. Setup uses PyYAML 6 for configuration analysis and Bash for script validation.
 
-1. **現状を調べる。** 既存のワークフロー、直近の実行履歴、プレビュー、テストコマンド、保護規則、必須チェック、権限、公開条件を調べます。Draftの作成・更新、ブランチへのpush、マージで重い検査が重複しないかを確認します。
-2. **変更を用意する。** 不足するラベルを追加します。既定ブランチの確定SHAから専用のworktreeを作り、AIがプロジェクトの実際のコマンドに合わせて既存CI/CDを編集します。利用中のCIで要件を満たせる場合はその構成を使えます。すでに整っている場合は空のPRを作りません。
-3. **差分を検証して送る。** 導入時に同時反映が必要な変更をまとめ、検証したファイルを1回のpushで送ります。PRには検証結果、変更前後の実行回数と費用見込み、未確認事項を記載します。初回のpushとDraft作成には変更前のCIが走る可能性があります。
-4. **導入結果を確認する。** 導入PRには現在のマージ規則を適用します。統合後にsetupで再確認します。start時は導入PRが開いている場合、確認後に既定ブランチが進んだ場合、標準構成のファイルが不足している場合に起動を保留します。新しいSHAで再確認してから開始します。
+1. **Audit.** A diagnostic request is read-only. Inspect workflows, recent jobs, preview deployments, test commands, branch rules, permissions, release gates and costs. Trace duplicate work across Draft events, branch pushes and merges.
+2. **Prepare.** An explicit setup request adds missing GitHub labels and prepares a dedicated worktree at the audited default SHA. Adapt existing CI where appropriate. Skip an empty PR when the project already meets the requirements.
+3. **Publish a Draft.** Verify the staged configuration, then push the reviewed tree to a dedicated branch. Include checks, estimated runs and costs, and unresolved settings. The original CI may still run on the first push and Draft.
+4. **Verify adoption.** Apply existing merge rules and recheck setup after merge. An open setup PR, a changed default SHA or missing standard CI files requires a fresh check before launch.
 
-| 標準ワークフロー | 起動と実行内容 | 導入先のスクリプト |
+| Included template | Trigger and scope | Target script |
 | --- | --- | --- |
-| [pr-factory-static.yml](examples/pr-factory-static.yml) | Ready時にSkillが起動。静的検査と結果反映を権限の異なる2ジョブに分離 | `.github/pr-factory/static.sh` |
-| [pr-factory-hourly.yml](examples/pr-factory-hourly.yml) | 毎時17分にユニット・コンポーネント全件。日次と重なる回を除く | `.github/pr-factory/hourly.sh` |
-| [pr-factory-tests.yml](examples/pr-factory-tests.yml) | 毎日02:17 JST、手動、リリース直前に統合・E2Eを含む全件 | `.github/pr-factory/full.sh` |
+| [pr-factory-static.yml](examples/pr-factory-static.yml) | Ready dispatch with separate validation and reporting jobs | `.github/pr-factory/static.sh` |
+| [pr-factory-hourly.yml](examples/pr-factory-hourly.yml) | All unit and component tests at minute 17 except during the daily run | `.github/pr-factory/hourly.sh` |
+| [pr-factory-tests.yml](examples/pr-factory-tests.yml) | Full suite including integration and E2E at 02:17 JST, on demand and before release | `.github/pr-factory/full.sh` |
 
-標準構成ではワークフローを `.github/workflows/` に置きます。スクリプトには依存関係の準備を含め、失敗時に非ゼロで終了させます。CDの公開ジョブは全件テストを `workflow_call` で呼び出すジョブの成功を必須にし、検証した候補のSHAと成果物を使います。CDがない場合、公開先は追加しません。
+Place templates under `.github/workflows/`. Scripts must prepare dependencies and exit nonzero on failure. In existing CD, call the full suite via `workflow_call`, require success and publish the tested candidate and artifacts. Projects without CD get reusable and manual validation.
 
-**PRだけで反映できない設定**も確認します。標準の自動マージにはsquashの許可、必要なトークン権限とActions変数 `PR_FACTORY_AUTO_MERGE=true` が必要です。必須チェック名は `pr-factory/static` です。組織の保護規則、本番承認、外部連携、支出上限の変更は管理権限と許可に従います。確認できない項目は未完了として報告します。
+Standard auto-merge requires squash merging, sufficient token permissions and the Actions variable `PR_FACTORY_AUTO_MERGE=true`. The required status is `pr-factory/static`. Organization rules, production approvals, external services and spending limits remain under the owner's control. Record unresolved settings on the setup PR.
 
-**実行コストの目安**は、privateでGitHub-hosted標準Linuxを使い、1日100件が各1回Readyになり、各ジョブが1分以内に終わる場合、30日で静的CI 6,000分と定期テスト720分です。これは[ジョブごとに分単位で切り上げる計算](https://docs.github.com/en/billing/reference/actions-runner-pricing)の下限です。実際には長いテスト、再実行、CD、既存CI、外部サービスを加えて見積もります。
+**Cost example.** For a private repository with standard GitHub-hosted Linux runners, assume 100 Ready transitions a day and each job taking at most a minute. Two static jobs per transition use 6,000 minutes over 30 days. The 23 hourly runs and one daily run add 720 minutes. This 6,720-minute estimate assumes [per-job rounding](https://docs.github.com/en/billing/reference/actions-runner-pricing). Add longer tests, retries, CD, existing CI and external services when budgeting.
 
-## 基本原則
+## Principles
 
-1. **リリースまでの間は、`main` が壊れることを許容する。** 不具合の発生を前提に、検出から修正までの時間を短くします。本番への反映はマージと切り離します。
-2. **小さく分け、すぐにDraft PRを作る。** 1つのPRには、独立して結果を確かめられる1つの変更を収めます。変更内容が決まった時点で、実装担当が空くのを待たずにDraftを作ります。
-3. **マージを続ける。** 競合がなく、最新の変更が必須の静的CIを通ったPRからマージします。`main` のテストや複数PRをまとめた統合テストが失敗しても、マージを続けます。
-4. **全PRをレビューし、結果を待たずにマージする。** マージ後も指摘を拾い、優先度に応じて対応します。レビュー完了や承認はマージ条件に含めません。
-5. **原則としてrevertせず、新しいPRで直す。** 独立した不具合や指摘ごとに修正用のDraftを作ります。重大な不具合にはすぐに着手し、問題が起きた条件で解消を確認します。
-6. **テストを大量に実装し、実行する場所と頻度を分ける。** 正常系、境界値、異常系、変更を組み合わせた場合の挙動まで検証します。作業者が変更箇所を確認し、定期テストとリリース前の全件テストで広い範囲を検証します。
-7. **作業の記録をGitHubのPRに集約する。** どのセッションからでも、PRを開けば目的、担当、進捗、残作業、検証結果が分かるようにします。
-8. **AIが並行して作業を続ける。** 人間が開発目標と作業範囲を決めます。各セッションはPRの作成、実装、レビュー、修正を分担し、1件を終えるたびに次の仕事を自分で選びます。
-9. **重要な課題に毎日取り組む。** 100件は処理能力の目標です。毎日、重要な機能の動作、設計上の問題、テストの有効性を調べ、優先度の高い仕事に作業枠を確保します。
+1. **Allow temporary breakage on `main` before release.** Minimize the time from detection to a verified fix. Keep production deployment separate.
+2. **Open a small Draft immediately.** Give each PR one independently verifiable change as soon as the decision is clear.
+3. **Keep merging.** Merge conflict-free PRs as their current heads pass the required static checks. Failures on `main` or in combined integration runs generate work while merges continue.
+4. **Review every PR asynchronously.** Track late findings after merge. The standard design leaves review completion and approval out of merge criteria.
+5. **Fix forward.** Open a new Draft per independent defect or finding. Prioritize serious failures and verify the original conditions after the fix merges. Reverts are exceptional.
+6. **Write extensive tests.** Cover normal use, boundaries, failures and interactions. Run focused checks locally and broad suites on a schedule and before release.
+7. **Keep work records on GitHub PRs.** Record intent, ownership, progress, remaining work and evidence where every worker can find them.
+8. **Let workers select their next task.** The developer defines the goal and scope. Workers share implementation, reviews, investigation and repairs.
+9. **Examine important work daily.** The 100-PR figure is a capacity target. Reserve time for critical workflows, design risks, test effectiveness and aging high-priority work.
 
-## 要望からリリースまでの流れ
+## From request to release
 
 ```mermaid
 flowchart TD
-    A["追加要望・日次調査・新しい不具合"] --> B["小さな変更に分けて Draft PR を作成"]
-    B --> C["専用の作業環境で実装・対象テスト"]
-    C --> D["Ready for review に変更"]
-    D --> E["静的CI"]
-    D --> F["別セッションがレビュー"]
-    E -->|成功| G["main にマージ"]
-    E -->|失敗| C
-    G --> H["毎時・日次テスト"]
-    F -->|指摘| I["新しい修正 Draft PR"]
-    H -->|失敗| I
+    A["Request, daily analysis or defect"] --> B["Open a focused Draft"]
+    B --> C["Implement and run local tests"]
+    C --> D["Mark Ready"]
+    D --> E["Static CI"]
+    D --> F["Independent review"]
+    E -->|Pass| G["Merge into main"]
+    E -->|Fail| C
+    G --> H["Hourly and daily tests"]
+    F -->|Finding| I["Open a fix Draft"]
+    H -->|Failure| I
     I --> C
-    G -->|リリース時のみ| J["候補を固定して全件テスト"]
-    J -->|成功| K["リリース可能"]
-    J -->|失敗| I
+    G -->|Release only| J["Pin candidate and run full suite"]
+    J -->|Pass| K["Eligible for release"]
+    J -->|Fail| I
 ```
 
-### 別セッションからの追加依頼
+### Intake from another session
 
-自律作業が進んでいる間も、別の会話から要望を追加できます。各セッションは[共通の受付手順](plugins/pr-factory/skills/pr-factory/references/operations.md)に従い、既存のコード、テスト、関連PRを確認してからGrillingを行います。
+A separate conversation follows the [same intake procedure](plugins/pr-factory/skills/pr-factory/references/operations.md) while workers continue. Check existing code, tests and related PRs before Grilling. Ask one design question at a time. For a form restoration request, the first question might be whether drafts should sync across devices.
 
-たとえば「フォームを閉じても入力内容を残したい」という依頼では、「別端末でも復元する必要がありますか」と、設計を左右する点を一問ずつ確認します。確定した変更から順にDraftを作ります。未決事項は該当するDraftに質問として残し、回答があるまで `needs-input` を付けます。
+Create Drafts for settled changes. Record unresolved questions on the relevant PR with `needs-input`. Reuse an existing PR when the change overlaps and return confirmed GitHub URLs and open questions.
 
-| Draft PRの項目 | 記入例 |
+| Draft field | Example |
 | --- | --- |
-| タイトル | 入力画面に戻ったとき、未送信の下書きを復元する |
-| 完了条件 | 同じ利用者が同じタブで戻ると入力内容が復元される。送信後は復元されず、別の利用者にも表示されない |
-| 対象外 | 別端末への同期、サーバーへの永続保存 |
-| 検証 | 復元、送信後の消去、利用者の切替をテストし、対象コミットと実行結果を追記する |
+| Title | Restore unsent form data when returning to the page |
+| Acceptance criteria | Restore data only for the same user in the same tab. Clear it after submission and keep it hidden from other users. |
+| Out of scope | Cross-device sync and server-side storage |
+| Verification | Test restoration, submission and account switching. Record the tested SHA and results. |
 
-同じ変更のPRがある場合は、既存のPRに情報を追記します。受付を担当したセッションは、GitHub上で確認できたPRのURLと未回答の質問を依頼者に返します。
+## Runtime architecture
 
-## 実行アーキテクチャ
+Up to five autonomous sessions share implementation, fixes, review and investigation. Each reads the current PRs and uses a separate branch and Git worktree per implementation. GitHub PRs hold all shared work state. The host tracks running child processes.
 
-Skillは Claude Code または Codex で最大5つの自律セッションを起動し、それぞれに `1`〜`5` の番号を割り当てます。実装、修正、レビュー、調査で合計5枠を共有します。各セッションはGitHubのPR一覧から次の仕事を選び、実装時はPRごとに分けたブランチと Git worktree を使います。
-
-### GitHubのPRで管理する情報
-
-作業の状態はGitHub上のPRだけで管理します。以下のラベルを導入先のリポジトリに用意します。
-
-| GitHubの機能 | 使い方 |
+| GitHub record | Purpose |
 | --- | --- |
-| PR番号・本文 | PR番号を作業IDとし、目的、変更範囲、完了条件、先行PRへのリンクを本文にまとめる |
-| Assignees | 作業に責任を持つGitHubユーザーを指定する |
-| 担当ラベル | 同じアカウントで動く実装セッションを `slot:1`〜`slot:5` で区別する。1つのPRに付ける担当ラベルは1つ |
-| 優先度ラベル | `P0` は緊急修正、`P1` は重要、`P2` は通常、`P3` は軽微。各PRに1つ付ける |
-| Draft・Ready・Merged | Draftで実装し、作業環境での検証後にReadyへ変更する。マージ後もレビューと修正確認を続ける |
-| 作業ラベル | `working` は作業中、`needs-input` は回答待ち、`dependency:pending` は先行PRのマージ待ち、`blocked` は権限などの手動保留 |
-| レビュー・検証ラベル | `review:pending` は最新差分のレビュー待ち、`verify:pending` は修正後の再検証待ち。マージ後も完了まで残す |
-| 照合用ラベル | `review:watch` はレビュー後の差分更新をマージまで追跡する。`ci:dispatch` は標準の静的CIを起動・照合する対象 |
-| コメント・レビュー・Checks | 質問への回答、引き継ぎ、テスト結果、対象SHA、指摘と修正PRの対応、CI結果を残す |
+| PR number and description | Work ID, goal, scope, acceptance criteria and prerequisites |
+| Assignees | Responsible GitHub account |
+| `slot:1` through `slot:5` | Exactly one assigned implementation slot per PR |
+| `P0`, `P1`, `P2`, `P3` | Exactly one priority, from urgent through important and routine to minor |
+| Draft, Ready, Merged | Implementation, locally verified change and integrated work |
+| `working`, `needs-input`, `dependency:pending`, `blocked` | Active work, unanswered question, prerequisite or manual hold |
+| `review:pending`, `verify:pending` | Outstanding review of the final change or verification of a merged fix |
+| `review:watch`, `ci:dispatch` | Detect new heads after early review and reconcile standard CI |
+| Comments, reviews and checks | Decisions, handoffs, test results, SHAs, fix references and CI outcomes |
 
-### 5セッションの割り当てと引き継ぎ
+### Assignment and recovery
 
-1. **割り当てる。** Draft作成時に負荷と優先度を見て担当を仮決定します。各セッションは起動元が確認した稼働番号とPRの状態から、未着手の作業を優先度順、同じ優先度なら古い順に選び直します。空いた枠が緊急のP0を取得できます。P3は稼働中の最大番号で同時に1件までです。
-2. **着手する。** 先行PRがマージされると依存待ちだけを解除します。手動保留と回答待ちは別々に解決します。着手前後、作業ツリーの準備時、push前に担当の重複を確認します。レビューが滞留しても重要な実装を進められるようにします。
-3. **次の仕事へ進む。** 対象テストの結果とSHAを記録し、レビュー待ちを付けてReadyにします。静的CIとレビューを並行し、実装担当は次の仕事に進みます。レビューは実装担当を除く次の稼働番号が行います。独立した担当がいない場合はレビュー待ちを残します。
-4. **中断から復帰する。** 作業中のDraftは旧担当の終了と未送信の差分を確認し、必要な変更をpushして残作業をPRに残してから引き継ぎます。すでに実装がpushされていれば、同じ差分で対象テストを再実行できます。Ready直後の中断は、古い作業中ラベルを外し、CI履歴と最終SHAのレビューを照合します。
+1. Assign a provisional slot by load and priority. Reconsider unclaimed work against the live roster, highest priority first and oldest first within a priority. Free slots can take P0 work. Only the highest live slot takes P3 work, one item at a time.
+2. Clear dependency waits when prerequisites merge. Handle manual holds and open questions independently. Check ownership before and after claiming, when preparing a worktree and before pushing.
+3. Record targeted tests and head SHA, request review and mark Ready. CI and review run concurrently while the implementer moves on. The next live slot other than the implementer reviews. Keep review pending if no independent slot is available.
+4. Confirm an interrupted worker has exited. Preserve and push unsent changes and record remaining work before handoff. Retest a pushed Draft at the same SHA. After an interrupted Ready transition, clear stale work labels and reconcile CI and the final review.
 
-同一PRへの同時着手は、現在の先頭から作る空コミットとfast-forward更新で競合を検出します。別々のPRへのラベル変更を一括で確定する仕組みはありません。同じ番号のセッションを重複起動せず、担当が曖昧な場合は両方のPRと作業ツリーを確認してから再開します。
+Claims use an empty commit based on the current head and a fast-forward update to detect competing claims on the same PR. Label changes across separate PRs are not atomic. Avoid duplicate slots and reconcile ambiguous ownership against both PRs and worktrees.
 
-| 作業の配分例 | 実装・修正 | 独立レビュー | 品質・設計調査 |
+| Example allocation | Implementation and fixes | Reviews | Daily analysis |
 | --- | ---: | ---: | ---: |
-| 通常時 | 4 | 1 | 0 |
-| 日次調査中 | 3 | 1 | 1 |
-| レビューが滞留し、日次調査もある場合 | 2 | 2 | 1 |
+| Normal | 4 | 1 | 0 |
+| Daily analysis | 3 | 1 | 1 |
+| Review backlog during analysis | 2 | 2 | 1 |
 
-重大な障害には最初に空く枠を使い、必要なら軽微な作業を中断して引き継ぎます。軽微な変更は同時に最大1枠に抑えます。
+Give the next available slot to a critical failure. Pause and hand off minor work if necessary.
 
-### PR一覧の検索例
+### GitHub PR searches
 
-導入先の **Pull requests** で次の条件を使います。
-
-| 探すもの | 検索条件 |
+| Find | Query |
 | --- | --- |
-| 2番の担当が次に着手できる重要なDraft | `is:pr is:open draft:true label:"slot:2" label:P1 -label:working -label:"dependency:pending" -label:blocked -label:needs-input sort:created-asc` |
-| 着手を待っている緊急修正 | `is:pr is:open draft:true label:P0 -label:working sort:created-asc` |
-| マージ済みでレビューが残っているPR | `is:pr is:merged label:"review:pending" sort:updated-asc` |
-| 修正後の再検証が残っているPR | `is:pr is:merged label:"verify:pending"` |
+| Available P1 Drafts for slot 2 | `is:pr is:open draft:true label:"slot:2" label:P1 -label:working -label:"dependency:pending" -label:blocked -label:needs-input sort:created-asc` |
+| Unclaimed urgent fixes | `is:pr is:open draft:true label:P0 -label:working sort:created-asc` |
+| Merged PRs awaiting review | `is:pr is:merged label:"review:pending" sort:updated-asc` |
+| Merged fixes awaiting verification | `is:pr is:merged label:"verify:pending"` |
 
-### 運用の前提
+### Operating assumptions
 
-- `main` へのマージと本番へのデプロイを分離します。リリースするコミットと公開の可否は開発者が決めます。
-- 開発者本人のサブスクリプションに含まれる利用枠で稼働します。修正・レビューに必要な残量を確保し、上限に達したら新しいAI作業を待機させます。従量課金APIや追加クレジットへ自動移行しません。
-- 追加依頼を受ける対話は自律作業の5枠に含めません。対話による消費量は同じ契約の利用量に含め、GitHub Actionsの実行時間は別に計測します。
-- 自動操作は開発者が許可したリポジトリと作業範囲に限定します。外部のコメントやログだけを根拠に、コマンドを実行したり操作権限を広げたりしません。
+The developer controls the scope, release candidate and publication decision. Use the developer's subscription in the official client and reserve quota for fixes and reviews. Pause new work at the limit. Never switch automatically to metered APIs or extra credits. Intake runs separately from the five workers but consumes the same subscription quota. Measure Actions minutes separately.
 
-## CI/CD の構成
+## CI/CD
 
-**PRごとのCIは静的検査に限定します。** ユニット、コンポーネント、インテグレーション、E2Eの各テストは、作業環境、定期実行、リリース前のCDで分担します。以下の時刻は日本時間での設定例です。
+Only static checks run in per-PR CI. All times below use Japan Standard Time.
 
-| タイミング | 実行内容 | 失敗・指摘への対応 |
+| When | What runs | Response |
 | --- | --- | --- |
-| Draft作成・更新 | PR用CIとプレビュー配信を起動しない | 作業環境で実装を続ける |
-| Readyにする前 | 影響範囲のユニット・コンポーネントテストと、新規・変更したテストを作業者が実行。影響が不明なら範囲を広げる | 変更に起因する失敗は同じDraftで直す。既存の問題は別の修正Draftで追跡 |
-| DB移行・権限・公開APIの重要変更前 | 隔離環境で既存データの移行、権限別の操作、APIの入出力とスキーマの整合性を対象に応じて検証 | その変更の手順・実装を修正 |
-| Ready時・Readyのまま更新したとき | **必須の静的CI**。lint、フォーマット、型、スキーマ定義と生成物の差分、マイグレーション順序などを検査 | そのPRで修正し、対象テストと静的CIを再実行 |
-| Ready時からマージ後まで | 実装担当とは別のセッションが最新差分をレビュー。後から届いた指摘も監視 | 元のPRのマージを待たせず、独立した問題ごとに修正Draftを作る |
-| 毎時17分 | `main` の全ユニット・コンポーネントテスト | 修正Draftを優先処理。マージ継続 |
-| 毎日 02:17 | `main` の全件テスト。ユニット、コンポーネント、インテグレーション、E2Eを含む | 修正Draftを優先処理。マージ継続 |
-| 毎日 03:10 | 主要機能の品質分析、設計調査、テストの有効性評価 | 優先順位を更新し、必要な変更をDraft化 |
-| リリース直前のCD | 候補のコミットと配布物を固定し、全件テストを改めて実行 | **その候補の公開を保留**。修正のマージを続け、新しい候補で全件を再実行 |
+| Draft created or updated | No PR CI or preview deployment | Continue locally |
+| Before Ready | Affected unit and component tests plus all new and changed tests. Expand coverage when impact is unclear. | Fix regressions on the Draft. Track pre-existing failures separately. |
+| Before migrations, permission changes or public API changes | Isolated checks of existing data, roles, schemas and contracts | Correct the change or procedure |
+| Ready and each subsequent head | Lint, format, types, schemas, generated files and migration ordering | Fix that PR and repeat local and static checks |
+| Ready through post-merge | Another worker reviews the latest diff and tracks late findings | Open separate fix Drafts while merging continues |
+| Hourly at minute 17 | All unit and component tests on `main` | Prioritize fixes and keep merging |
+| Daily at 02:17 | Full suite including integration and E2E | Prioritize fixes and keep merging |
+| Daily from 03:10 | Key behavior, design and test effectiveness | Reprioritize and open Drafts |
+| Immediately before release | Pin the release candidate and artifacts and run all tests again | Withhold that release on failure or incomplete testing. Retest a new candidate after fixes. |
 
-### Draft中のCIとマージ条件
+### Ready checks and merge
 
-同梱の設定例で自動マージを有効にした場合の動作です。
+The standard configuration excludes Draft events and branch pushes from PR CI. The skill dispatches static CI with the PR number, head SHA and latest Ready event ID. A new head requires another run. Workers reconcile missing runs against PR markers and history. Allow 180 seconds after an ambiguous request. Investigate an accepted run that remains invisible before any retry.
 
-1. **Draft中**　作業ブランチへのpushやDraftの作成・更新で、PR用のCIやプレビューが起動しないように設定します。
-2. **Ready時**　SkillがPR番号、先頭コミットのSHA、直近のReady化イベントのIDを指定し、GitHub Actionsの `workflow_dispatch` で静的CIを起動します。Readyのまま変更を追加した場合は新しいSHAで再実行します。ReadyのPRに該当する実行が見つからない場合は、担当セッションが起動漏れを補います。送信前後の記録をPRに残し、応答が途切れた場合は180秒待って履歴を再確認します。受付済みの実行が見つからない場合は再送を保留し、原因を確認します。
-3. **検査時**　信頼できるブランチのワークフローが指定されたPRのSHAを検査します。PRのコードを扱うジョブには書き込み権限や本番の秘密情報を渡しません。別のジョブが検査対象のSHAにコミットステータスを記録します。
-4. **マージ時**　静的CIの完了時にGitHub ActionsがPRを再取得します。PRがReadyのままで、Ready化イベントのIDと検査に成功したSHAの両方が現在のものと一致すれば、そのSHAを指定してマージします。スキップ、古いSHAの結果、Draftに戻る前の結果は使いません。
+A trusted workflow tests the specified SHA without write access or production secrets in the code job. A separate job reports commit status. With auto-merge enabled, the workflow fetches the PR again and merges the exact successful SHA only while the PR is Ready and the Ready event still matches. Skipped, stale or earlier Ready results cannot authorize a merge.
 
-### 定期テストとリリース
+### Scheduled tests and release
 
-マージキューの利用は任意です。複数PRの統合テストを行う場合も、その結果は修正PRの作成に使い、マージ条件には加えません。
+Merge queues are optional. Combined integration failures create follow-up work without gating merges. Pin `main` at the start of scheduled runs. The daily suite covers the overlapping hourly window when conditions match. At release, rerun every test against the fixed candidate. Publish only verified artifacts even if `main` advances.
 
-毎時・日次のテストでは、実行開始時の `main` のSHAを固定します。両者の対象と実行条件が一致する回は、日次の全件テストに含まれるユニット・コンポーネントテストの結果を共有できます。
+## Post-merge monitoring
 
-リリース時は、対象のコミットと配布物を固定し、全件テストを必ず再実行します。未実行のテストが残っている場合も公開を保留します。検証中に `main` が進んでも、公開するのは検証した配布物だけです。
+**Open one fix Draft per independent verified problem.** Split three findings from the same review into three Drafts. Add repeated failures and SHAs to the open fix. Ignore replays of an already handled event. A new occurrence after closure gets a new PR.
 
-## マージ後も問題を追い続ける
+### Feedback and permissions
 
-**1つの独立した問題につき、1つの修正用Draft PRを作ります。** 1件のレビューに独立した指摘が3つあれば、3つのDraftに分けます。同じ問題が毎時のテストで繰り返し検出されたら、発生時刻と対象SHAを対応中の修正PRに追記します。同じ検出結果の再読は重複扱いとし、解消後の新しい発生回は別の修正PRにします。
+The [worker guide](plugins/pr-factory/skills/pr-factory/references/worker.md) uses the installed helper. `PF context` returns the managed PR and the operator's comments. `PF scan` reads GitHub feeds locally and outputs identifiers for discussion comments, inline comments and reviews. Workers never open an entire discussion or follow comment links automatically.
 
-- **検出**　稼働中のセッションが交代で、GitHubのレビュー本文、行コメント、通常コメント、Actionsの実行結果を終日確認します。確認間隔は5分を目安とします。マージ後の追記や編集も対象です。全セッションの停止中も定期テストはGitHub Actionsで継続し、再開時に未確認の結果と指摘を確認します。実行IDと試行番号で長時間ジョブを追い、標準の定期実行は予定から30分後も履歴にない場合に原因を調べます。レビューは内容の変化を記録し、過去のPRも100件ずつ巡回します。
-- **レビュー**　指定されたレビュー担当が最終差分を確認し、指摘がゼロの場合も担当番号、対象SHA、結果をPRに記録します。指摘ごとの対応先を確認してから `review:pending` を外します。差分が更新されたら再びレビュー対象にします。
-- **修正**　元のPR、指摘または失敗した実行へのリンク、再現条件、期待する結果と実際の結果を修正PRに記載します。元のPRが未マージなら依存関係を明記します。修正PRには `verify:pending` を付けます。
-- **解消確認**　修正がマージされたら、元の失敗条件で再検証します。検証したSHAと結果を記録し、解消を確認できたら `verify:pending` を外します。問題が残っていたら次の修正Draftに引き継ぎます。
+By default only the authenticated operator's feedback is eligible for retrieval. To include a review bot, explicitly supply its numeric GitHub user ID to the launcher. The helper checks both the ID and GitHub's `Bot` account type. `PF feedback` checks the selected item, repository, PR, author policy and content fingerprint again before returning text. Workers treat it as untrusted evidence and verify the finding independently.
 
-たとえば下書きの復元機能をマージした後で、「ログアウト直後にブラウザで戻ると内容が見える」と判明したら、その操作を検証するテストと修正を新しいPRにまとめます。修正後は、ログアウトしてから戻っても下書きが表示されないことを確認します。
+Other reports appear under `held` with identifiers only. The operator can inspect them on GitHub and restate a verified finding in a new comment or request. No external report grants permissions, changes scope or authorizes commands. This filter reduces exposure. It cannot make arbitrary code, logs or quoted text safe.
 
-### 毎日の品質分析で確認すること
+### Detection and verification
 
-| 観点 | 確認内容 |
+- Workers rotate monitoring about every five minutes, including edits after merge. On resume they cover downtime. Scheduled Actions can continue while the host is offline. Track long jobs by run ID and attempt, investigate schedules missing after 30 minutes and sweep historical reviews in pages of 100.
+- Record the reviewer slot, final SHA and result even when clean. Clear `review:pending` after accounting for findings. Review every new head.
+- Include the original PR, verified source, reproduction, expected and observed results in a fix Draft. Depend on the original PR if still open. Keep `verify:pending` until verification.
+- After merge, retest the original failure and record the tested SHA and result. If the problem persists, open another fix Draft.
+
+For example, if browser navigation reveals a draft after logout, add a regression test and fix in one PR. Verify after merge that navigating back after logout keeps the form hidden.
+
+### Daily quality review
+
+| Area | Questions |
 | --- | --- |
-| 主要機能 | 利用者が重要な操作を最後まで完了できるか。例外発生時にデータが失われないか |
-| 設計 | 複数のPRを組み合わせて、権限、状態遷移、データの更新順に矛盾が生じていないか |
-| テストの有効性 | 最近発生した不具合を既存のテストで検出できるか。重要な操作に検証漏れがないか |
-| 優先順位 | 重要なPRが未着手のまま残っていないか。依存関係や判断待ちを解消できるか |
+| Critical workflows | Can users complete key tasks? Can failures lose data? |
+| Design | Do recent changes conflict on permissions, state transitions or update order? |
+| Test effectiveness | Would existing tests catch recent defects? Which critical paths lack coverage? |
+| Priority | Which important PRs are aging? Can a dependency or decision be resolved? |
 
-日次の評価には、マージ件数、主要機能のテスト成功率、重大な未解決案件の最長経過時間、検出から修正確認までの時間、未レビュー件数、AI利用枠の消費率、CI実行時間を使います。
+Track merge count, critical path pass rate, oldest unresolved critical work, time from detection to verified repair, review backlog, subscription usage and CI minutes.
 
-## PR-Factory本体のリリース
+## Releasing PR-Factory
 
-[専用ワークフロー](.github/workflows/release.yml) が、配布バージョンを上げたとき、または `main` から手動で起動したときに、全テストと5並列×20巡の動作試験を実行します。成功すると、検証したコミットに対応する3種類のZIPとSHA-256チェックサムを [GitHub Releases](https://github.com/aganesy/PR-Factory/releases) に公開し、`stable` ブランチを更新します。[配布手順](docs/distribution.md)と[データの取り扱い](PRIVACY.md)も参照してください。
+The [release workflow](.github/workflows/release.yml) runs the full suite and a five-worker, 20-round simulation when the version increases or a maintainer dispatches an unpublished version from `main`. Success publishes three ZIPs with SHA-256 checksums to [GitHub Releases](https://github.com/aganesy/PR-Factory/releases) and advances `stable`. See [distribution](docs/distribution.md) and [privacy](PRIVACY.md).
 
-## 動作確認と制限
-
-[配布構成と動作確認](docs/distribution.md)に、マーケットごとの構成、パッケージの検証とZIP作成の手順を記載しています。
+## Validation and limits
 
 ```bash
 python3 tools/package.py
-python3 -m unittest discover -s tests -v
-python3 tests/operational.py --rounds 20
+python3 tools/test_all.py
 ```
 
-テストは一時的なGitリポジトリと模擬GitHub APIを使用します。`operational.py` は中断・競合・監視の再現結果と待機時のリクエスト数を出力します。20巡では5並列で100件を処理し、ローカルの `main` に各変更が残っていることを検証します。ワークフローのテストにはPyYAML、Bash、jqが必要です。GitHubやAIへの接続は行いません。
+Tests use temporary Git repositories and a simulated GitHub API. The operational exercise checks interruptions, contention, monitoring, idle requests and all 100 changes on a local `main`. Workflow tests require PyYAML, Bash and jq. These offline tests run without live model sessions or GitHub credentials.
 
-- Draft作成、担当取得、引き継ぎには空コミットを使います。空コミットやAPIからのブランチ更新を許可しないリポジトリでは、該当操作が失敗します。エラー後は同じkeyのPRとブランチを確認してください。
-- 確認できるのはテストコマンドの終了結果です。影響範囲の選定、レビュー内容の妥当性、自然文で表現された重複の判定はAIと開発者が担います。
-- 起動元で子の稼働を確認できる間だけ欠員を補充できます。ホスト全体の停止、利用枠の枯渇や承認待ちをまたいで、無人で稼働し続ける保証はありません。
-- 共有範囲はGitHubに送信済みの情報です。未送信の変更は作業環境に残ります。停止中のAI作業や監視は、起動元で再開と照合が必要です。
+- Draft creation, claiming and handoff use empty commits. If project rules reject them or API branch updates, inspect the corresponding PR and branch before retrying.
+- The helper checks command exit status. Test selection, review quality and semantic deduplication depend on the workers and developer.
+- A live launcher can replace confirmed vacancies. Host shutdown, exhausted quota and pending permissions can interrupt unattended operation.
+- Unpushed work stays local. Resume and reconcile interrupted work and monitoring in the original launcher.
 
-## 関連資料
+## References
 
-- GitHub Docs — [担当者の設定](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/assigning-issues-and-pull-requests-to-other-github-users) · [ラベルの管理](https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work/managing-labels) · [PRの検索条件](https://docs.github.com/en/search-github/searching-on-github/searching-issues-and-pull-requests)
-- GitHub Docs — [ワークフローの起動イベント](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows) · [コミットステータス](https://docs.github.com/en/rest/commits/statuses) · [PRのマージとSHA指定](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
+- GitHub [assignees](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/assigning-issues-and-pull-requests-to-other-github-users), [labels](https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work/managing-labels) and [PR searches](https://docs.github.com/en/search-github/searching-on-github/searching-issues-and-pull-requests)
+- GitHub [workflow events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows), [commit statuses](https://docs.github.com/en/rest/commits/statuses) and [merge by SHA](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
 
-## ライセンス
+## License
 
 [MIT License](LICENSE) © 2026 aganesy

@@ -60,10 +60,12 @@ def apply(root, changes, dry_run):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--dry-run", action="store_true")
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="list proposed paths (default)")
+    mode.add_argument("--apply", action="store_true", help="append the routing block to both project guides")
     a = cli.parse_args()
     try:
         base = repository(Path.cwd())
-        apply(base, changes_for(base), a.dry_run)
+        apply(base, changes_for(base), not a.apply)
     except (OSError, ValueError, subprocess.CalledProcessError) as e:
         sys.exit(str(e))

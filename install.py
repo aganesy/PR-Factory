@@ -10,7 +10,7 @@ from tools.package import SKILL, SKILL_FILES
 ROUTE = runpy.run_path(str(SKILL / "scripts/route.py"))
 
 
-def install(root, route=True, dry_run=False):
+def install(root, route=False, dry_run=False):
     root = ROUTE["repository"](root)
     changes = {}
     for host in (".claude", ".agents"):
@@ -33,9 +33,9 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("target", type=Path)
     p.add_argument("--dry-run", action="store_true")
-    p.add_argument("--no-route", action="store_true", help="leave AGENTS.md and CLAUDE.md alone")
+    p.add_argument("--route", action="store_true", help="also append intake instructions to AGENTS.md and CLAUDE.md")
     args = p.parse_args()
     try:
-        install(args.target, not args.no_route, args.dry_run)
+        install(args.target, args.route, args.dry_run)
     except (OSError, ValueError, subprocess.CalledProcessError) as e:
         sys.exit(str(e))

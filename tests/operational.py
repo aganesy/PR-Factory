@@ -186,7 +186,7 @@ def failure_probes():
         real = f.api
         def feed(path, *args):
             if path.startswith("/pulls/1/reviews"):
-                return [dict(submitted_at="2025-01-01T00:00:00Z", html_url="review",
+                return [dict(id=93, user={"login": t.ME}, submitted_at="2025-01-01T00:00:00Z", html_url="review",
                              body="changed after submission", updated_at="2025-01-01T00:45:00Z")]
             if path.startswith("/actions/runs?"):
                 start = parse_qs(urlsplit(path).query)["created"][0].split("..")[0]

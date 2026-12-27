@@ -114,6 +114,18 @@ class Bootstrap(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no setup changes"):
             self.setup_ci(check=True, existing=True)
 
+    def test_setup_cannot_publish_project_instructions(self):
+        folder = self.prepared()
+        for doc in ("AGENTS.md", "CLAUDE.md"):
+            with self.subTest(doc=doc):
+                (folder / doc).write_text("Agent instructions")
+                pf.git("add", doc, cwd=folder)
+                for option in ("check", "publish"):
+                    with self.assertRaisesRegex(ValueError, "unexpected setup path"):
+                        self.setup_ci(**{option: True})
+                pf.git("rm", "-f", doc, cwd=folder)
+        self.assertFalse(self.hub.pulls)
+
     def test_require_real_commands_and_restrict_paths(self):
         with self.assertRaisesRegex(ValueError, "missing project command"):
             self.setup_ci({}, prepare=True)
