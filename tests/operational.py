@@ -227,7 +227,7 @@ def idle(n, distinct=False):
     clock = [0]
     def advance(dt):
         clock[0] += dt
-    with patch.object(pf, "request", get), patch.object(pf, "origin"), \
+    with patch.object(pf, "cloud", return_value=False), patch.object(pf, "request", get), patch.object(pf, "origin"), \
             patch.object(pf.time, "monotonic", lambda: clock[0]), patch.object(pf.time, "sleep", advance):
         for s in pf.SLOTS:
             f = pf.Factory(t.REPO)

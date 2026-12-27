@@ -165,7 +165,7 @@ class Repository(unittest.TestCase):
         cls.root = Path(cls.tmp.name)
         cls.old = Path.cwd()
         os.chdir(cls.root)
-        cls.env = patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+        cls.env = patch.dict(os.environ, CLAUDE_CODE_REMOTE="", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                              GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.org",
                              GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.org")
         cls.env.start()
@@ -358,6 +358,24 @@ class Repository(unittest.TestCase):
         self.hub.pulls[1]["head"]["repo"]["full_name"] = "external/project"
         with self.assertRaises(pf.Error):
             self.f.claim(1, 1, p["sha"])
+
+    def test_cloud_session_avoids_graphql(self):
+        calls = []
+
+        def api(suffix, method="GET", payload=None):
+            calls.append((method, suffix))
+            return {"merged_at": "2026-01-01T00:00:00Z" if suffix == "/pulls/8" else None}
+
+        draft = dict(number=1, draft=True, labels=[], body="<!-- pr-factory deps=8,9 -->\n")
+        with patch.dict(os.environ, CLAUDE_CODE_REMOTE="true"), patch.object(self.f, "api", api), \
+                patch.object(pf, "run", side_effect=AssertionError("no gh pr")), \
+                patch.object(pf, "request", side_effect=AssertionError("no GraphQL")):
+            self.f.set_draft(1, False)
+            self.f.set_draft(1, True)
+            for _ in range(2):
+                self.assertEqual({1: False, 8: True, 9: False}, self.f.dependency_snapshot([draft]))
+        self.assertEqual([("POST", "/pulls/1/ccr/ready_for_review"), ("POST", "/pulls/1/ccr/convert_to_draft"),
+                          ("GET", "/pulls/8"), ("GET", "/pulls/9"), ("GET", "/pulls/9")], calls)
 
     def test_ready_review_verify_dispatch(self):
         a = self.f.draft(spec(1, fix=True))

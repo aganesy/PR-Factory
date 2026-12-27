@@ -10,7 +10,7 @@ AI workers make changes in parallel, integrate them into `main` continuously and
 
 ## Installation
 
-Choose one installation method per host to avoid duplicate skills. You need Python 3.10+, Git and a stored GitHub CLI login (`gh auth login`). The helper does not forward environment-only credentials. The same account must be able to write branches, labels and PRs in the target GitHub.com repository. Use a single `origin` with matching fetch and push destinations.
+Choose one installation method per host to avoid duplicate skills. You need Python 3.10+, Git and a stored GitHub CLI login (`gh auth login`). The helper does not forward environment-only credentials. In Claude Code cloud sessions the helper uses the session's own GitHub access, so no `gh auth login` is needed there. The same account must be able to write branches, labels and PRs in the target GitHub.com repository. Use a single `origin` with matching fetch and push destinations.
 
 ### Claude Code
 

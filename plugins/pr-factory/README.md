@@ -4,7 +4,7 @@ Run up to five coding sessions against a GitHub repository. A separate conversat
 
 ## Requirements
 
-Use Python 3.10+, Git, a stored GitHub CLI login (`gh auth login`) and a host that supports parallel subagents. Open the session at the root of the target checkout. PR-Factory identifies the repository from origin. Fetch and push must point to the same GitHub.com repository. Use the same GitHub account for all workers. Setup uses PyYAML 6 and Bash. Check your plan, workspace permissions and CI before starting.
+Use Python 3.10+, Git, a stored GitHub CLI login (`gh auth login`, not needed in Claude Code cloud sessions) and a host that supports parallel subagents. Open the session at the root of the target checkout. PR-Factory identifies the repository from origin. Fetch and push must point to the same GitHub.com repository. Use the same GitHub account for all workers. Setup uses PyYAML 6 and Bash. Check your plan, workspace permissions and CI before starting.
 
 ## Installation
 
@@ -40,6 +40,6 @@ In Claude Code, use `/pr-factory:request` and `/pr-factory:start` for the two ma
 
 Workers receive only identifiers for third-party feedback by default. To enable automated review reports from a specific GitHub bot, provide its numeric user ID explicitly at launch. Verify findings against the code before acting.
 
-Environment-only access tokens are not forwarded. The helper uses Git and gh to update branches, labels, assignees, comments and pull requests. Project test commands execute locally under your account. Use a trusted checkout. The plugin has no remote service, embedded credentials, automatic hooks or separate task database. The setup PR separates static, hourly and full tests. External settings, mandatory checks and automatic merging depend on repository permissions and owner approval.
+Environment-only access tokens are not forwarded, except to gh in Claude Code cloud sessions, where the session supplies them. The helper uses Git and gh to update branches, labels, assignees, comments and pull requests. Project test commands execute locally under your account. Use a trusted checkout. The plugin has no remote service, embedded credentials, automatic hooks or separate task database. The setup PR separates static, hourly and full tests. External settings, mandatory checks and automatic merging depend on repository permissions and owner approval.
 
 [Setup, CI and operational limits](https://github.com/aganesy/PR-Factory#readme) · [Privacy](https://github.com/aganesy/PR-Factory/blob/main/PRIVACY.md) · [MIT license](LICENSE)

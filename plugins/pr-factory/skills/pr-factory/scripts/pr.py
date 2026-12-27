@@ -53,6 +53,11 @@ def check(condition, message):
         raise Error(message)
 
 
+def cloud():
+    """Claude Code cloud sessions authenticate through a proxy and refuse GraphQL."""
+    return os.getenv("CLAUDE_CODE_REMOTE") == "true"
+
+
 def process_env(tool):
     """Pass only the platform settings this subprocess needs. No bulk copy."""
     # Keep names literal so the complete set of possible reads is inspectable.
@@ -98,6 +103,10 @@ def process_env(tool):
             GOROOT=os.getenv("GOROOT"), CARGO_HOME=os.getenv("CARGO_HOME"),
             RUSTUP_HOME=os.getenv("RUSTUP_HOME"),
         )
+    if cloud() and tool in ("git", "gh"):
+        values.update(HTTPS_PROXY=os.getenv("HTTPS_PROXY"), NO_PROXY=os.getenv("NO_PROXY"))
+        if tool == "gh":
+            values.update(GH_TOKEN=os.getenv("GH_TOKEN"))
     env = {name: value for name, value in values.items() if value is not None}
     env.update(GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
     return env
@@ -289,12 +298,19 @@ class Factory:
         check(info["full_name"].lower() == repo.lower() and info["permissions"].get("push")
               and not info["archived"], "expected a writable repository")
         self.active = SLOTS
+        self.landed = set()  # Merged dependencies never change.
         self.info = info
         self.base = info["default_branch"]
         self.workflow_url = "/actions/workflows/" + WORKFLOW
 
     def api(self, suffix, method="GET", payload=None):
         return request(f"repos/{self.repo}{suffix}", method, payload)
+
+    def set_draft(self, n, draft):
+        if cloud():
+            self.api(f"/pulls/{n}/ccr/" + ("convert_to_draft" if draft else "ready_for_review"), "POST")
+        else:
+            run("gh", "pr", "ready", str(n), *(["--undo"] if draft else []), "--repo", "github.com/" + self.repo)
 
     def pages(self, path, **filters):
         page = 1
@@ -514,9 +530,11 @@ class Factory:
                           for n in deps(p)} - result.keys())
         for offset in range(0, len(missing), 50):
             batch = missing[offset:offset+50]
-            if len(batch) == 1:
-                n = batch[0]
-                result[n] = bool(self.api(f"/pulls/{n}").get("merged_at"))
+            if len(batch) == 1 or cloud():
+                for n in batch:
+                    if n not in self.landed and self.api(f"/pulls/{n}").get("merged_at"):
+                        self.landed.add(n)
+                    result[n] = n in self.landed
                 continue
             fields = " ".join(f"p{n}:pullRequest(number:{n}){{merged}}" for n in batch)
             owner, name = self.repo.split("/")
@@ -723,7 +741,7 @@ class Factory:
                      f"Implementation slot {s} · Review slot {reviewer(p, self.active) or 'awaiting another worker'}")
         self.labels(n, add=[REVIEW, DISPATCH] if dispatch else [REVIEW])
         self.guard(n, s, local, True)
-        run("gh", "pr", "ready", str(n), "--repo", "github.com/" + self.repo)
+        self.set_draft(n, False)
         self.labels(n, remove=[WORK])
         if dispatch:
             return self.dispatch(n, local)
@@ -828,7 +846,7 @@ class Factory:
         p = self.get(n)
         check(delegate(p, self.active) == s and p["state"] == "open" and not p["draft"] and head(p) == sha,
               "expected assigned ready PR")
-        run("gh", "pr", "ready", str(n), "--undo", "--repo", "github.com/" + self.repo)
+        self.set_draft(n, True)
         self.labels(n, remove=[WORK, REVIEW, WATCH, DISPATCH])
         return summary(self.get(n))
 
