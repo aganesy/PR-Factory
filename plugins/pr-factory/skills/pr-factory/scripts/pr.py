@@ -501,6 +501,27 @@ class Factory:
         owner = self.repo.split("/")[0]
         return next(self.pages("/pulls", head=f"{owner}:{branch}", state="all"), None)
 
+    def push_child(self, branch, parent, message, create=False):
+        """Cloud proxies refuse Git writes through REST. Push one empty child, never by force."""
+        try:
+            git("cat-file", "-e", parent + "^{commit}")
+        except Error:
+            fetch(parent)
+        child = git("commit-tree", parent + "^{tree}", "-p", parent, "-m", message)
+        # The empty lease only accepts a branch that does not exist yet. An update
+        # is a plain push, so a sibling claim is refused as a non-fast-forward.
+        lease = [f"--force-with-lease=refs/heads/{branch}:"] if create else []
+        git("push", *lease, "origin", f"{child}:refs/heads/{branch}")
+        return child
+
+    def settle(self, n, before):
+        # GitHub updates a PR shortly after a Git push. Stop at any new head and
+        # leave its validation to the caller's guard.
+        for delay in (0, 1, 2, 4, 8, 15):
+            time.sleep(delay)
+            if head(self.get(n)) != before:
+                return
+
     def seed(self, branch, key, expected=None):
         # A stable ref makes an interrupted create retryable from another session.
         refs = self.api("/git/matching-refs/heads/" + branch)
@@ -514,8 +535,12 @@ class Factory:
             return
         base = self.api("/commits/" + quote(self.base, safe=""))
         check(not expected or expected == base["sha"], "default branch moved; recheck finding")
+        message = f"Draft {key} [pr-factory]"
+        if cloud():
+            self.push_child(branch, base["sha"], message, create=True)
+            return
         commit = self.api("/git/commits", "POST", dict(
-            message=f"Draft {key} [pr-factory]", parents=[base["sha"]],
+            message=message, parents=[base["sha"]],
             tree=base["commit"]["tree"]["sha"]))
         self.api("/git/refs", "POST", dict(ref=f"refs/heads/{branch}", sha=commit["sha"]))
 
@@ -737,9 +762,14 @@ class Factory:
     def advance(self, p, message):
         # Two children of the same SHA cannot both fast-forward a branch.
         branch = p["head"]["ref"]
+        message = f"{message} [{secrets.token_hex(8)}]"
+        if cloud():
+            child = self.push_child(branch, head(p), message)
+            self.settle(p["number"], head(p))
+            return child
         parent = self.api("/git/commits/" + head(p))
         child = self.api("/git/commits", "POST", dict(
-            message=f"{message} [{secrets.token_hex(8)}]",
+            message=message,
             tree=parent["tree"]["sha"], parents=[head(p)]))
         self.api("/git/refs/heads/" + branch, "PATCH", dict(sha=child["sha"], force=False))
         return child["sha"]
@@ -860,6 +890,7 @@ class Factory:
         self.exclusive(n, s, priority(p))
         if local != sha:
             git("push", "origin", f"{local}:refs/heads/{p['head']['ref']}", cwd=folder)
+            self.settle(n, sha)
         p = self.guard(n, s, local, True)
         check(p["changed_files"] > 0, "empty PR")
         self.note_once(n, f"tests {local}", f"Local tests passed ({len(commands)} commands) · {local}\n\n"
