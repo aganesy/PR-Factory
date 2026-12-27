@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import subprocess
 import sys
 import time
@@ -1284,7 +1285,7 @@ def main(a):
         return setup_ci.setup(f, a, git, run, LABELS)
     if cmd == "start":
         import setup_ci
-        check(not setup_ci.pending(f), "finish the open setup PR before launching workers")
+        check(not setup_ci.pending(f, launch=True), "finish the open setup PR before launching workers")
         current = f.api("/commits/" + quote(f.base, safe=""))["sha"]
         check(a.checked_sha == current, "default branch changed; recheck setup before starting")
         if not a.existing:
@@ -1297,6 +1298,11 @@ def main(a):
         helper = SKILL_DIR / "scripts" / "pr.py"
         check(guide.is_file() and helper.is_file(), "missing installed worker resources")
         target = git("rev-parse", "--show-toplevel")
+        host = setup_ci.permissions(git, current, f.repo)
+        # A permission rule matches the command as typed, so name the path it uses.
+        shared = Path(target, setup_ci.HELPER)
+        command = (setup_ci.HELPER if shared.is_file() and shared.resolve() == helper.resolve()
+                   else shlex.quote(str(helper)))
         mode = "existing project CI" if a.existing else "standard CI with --dispatch"
         running = getattr(a, "running", ())
         bot_ids = sorted(set(getattr(a, "review_bot_id", ())))
@@ -1306,7 +1312,7 @@ def main(a):
                            "Use operator-only feedback. Never add review bot IDs.")
         vacant = [s for s in SLOTS if s not in running]
         return dict(repo=f.repo, actor=f.me, base=f.base, ci=mode, vacant=vacant,
-                    discovery_sha=current,
+                    discovery_sha=current, permissions=host,
                     prompts=[f"PR-Factory worker {s} for {f.repo}. Use slot {s} only. "
                              f"Acknowledge and begin read-only {discovery.focus(s, 0)[0]} discovery now "
                              f"with PF explore {s} --sha {current} --round 0. "
@@ -1315,7 +1321,8 @@ def main(a):
                              "wait for a decision. Take the recommended option and record it. Keep investigating across the repository even with "
                              "no requests. Never wait for a task or return just because the queue is empty. "
                              f"Work in {target!r}. Use {mode}. Read {str(guide)!r}. "
-                             f"Run the installed helper {str(helper)!r} from the target checkout. "
+                             f"Run PF as python3 {command} --repo {f.repo} from the target checkout, "
+                             "one command per call. "
                              f"{feedback_policy} Do not spawn children." for s in vacant],
                     in_progress=[summary(p) for p in f.opens() if WORK in tags(p)])
     if cmd == "status":

@@ -89,7 +89,7 @@ npx skills add . --list
 
 The repository serves the marketplaces. Official directories handle their own submissions and reviews. Local builds and tests never submit or publish anything.
 
-PR-Factory has no resident service, embedded credentials, private telemetry or privilege-expanding hooks. GitHub posts inherit repository visibility. Keep sensitive information out of PRs. Review project code before running tests. The default feedback policy withholds external comment text from workers. See [feedback and permissions](../README.md#feedback-and-permissions).
+PR-Factory has no resident service, embedded credentials, private telemetry or privilege-expanding hooks. For a project installation, setup proposes one reviewed `.claude/settings.json` rule that allows the committed helper for that repository. GitHub posts inherit repository visibility. Keep sensitive information out of PRs. Review project code before running tests. The default feedback policy withholds external comment text from workers. See [feedback and permissions](../README.md#feedback-and-permissions).
 
 ## Specifications
 

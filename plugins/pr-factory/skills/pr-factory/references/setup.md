@@ -14,6 +14,19 @@ Use the connected session in Claude Code cloud environments. Check `PF setup` fo
 
 ## 2. Prepare the missing pieces
 
+### Host permissions first
+
+Claude Code can refuse a worker's helper call when no rule allows it. `PF setup` reports the missing rule under `permissions`. An explicit `setup` or `start` authorizes adding that rule and no other host setting.
+
+1. When `missing` is not empty, run `PF setup --prepare --existing` (or the standard preparation) and write `proposed` to `.claude/settings.json` in the returned `folder` with the host's normal file editing tool. Keep all existing entries. The host may review this edit. Never use another tool or script to get past a refusal.
+2. Stage the file. `PF setup --check` accepts only the audited addition. Publish it like any setup Draft and state the added rule under `changes`. Merge it by the project's rules.
+3. Workers must type `python3 .claude/skills/pr-factory/scripts/pr.py --repo OWNER/REPO ...` as `PF start` prints it, one command per call. The rule does not match another path or spelling.
+4. Verify with the first helper write after merge. Claude Code does not read these rules in a cloud session that has more than one repository. An organization policy can also override them. Report the limit once and keep running.
+
+The rule lets workers run the committed helper for this repository without a host check, including `PF merge`. Changes to the helper therefore need the same care as CI changes. A helper outside the project, such as a marketplace installation, has no stable shared path and gets no rule.
+
+### CI and labels
+
 - Review label conflicts and downstream automation before `PF setup --labels`. It adds missing labels directly to GitHub. If configuration is already complete, report the findings and skip an empty PR.
 - For standard CI, pass a JSON object with `static`, `hourly` and `full` Bash command strings on stdin to `PF setup --prepare`. Include dependency preparation and real project checks. Report gaps. Never invent commands, empty suites, unconditional success or credentials.
 - For verified custom CI run `PF setup --prepare --existing` without templates. Add `--existing` to both `--check` and `--publish`. Avoid duplicate schedules and satisfy the same checks below.
@@ -29,7 +42,7 @@ Use the connected session in Claude Code cloud environments. Check `PF setup` fo
 | Release | Call `uses: ./.github/workflows/pr-factory-tests.yml` with the resolved 40-character candidate in `with.sha`. Require success through `needs` on the real release job. Use the tested SHA and artifacts. Keep approvals and block publication on a skipped, failed or cancelled test. Without CD, provide manual and reusable full tests only. |
 | Monitoring | Make default-branch failures, missing schedules or Ready checks and new review activity observable. Apply the [feedback policy](worker.md#monitor-github) and open one fix Draft per independent verified issue. |
 
-Separate repository settings and external services require their own authority. Check before and after values. Obtain specific permission for auto-merge, required checks, integrations, permissions and billing changes. Document any pending setting, location, value, timing, owner and verification method on the PR. Avoid requiring a new check before it can run on the setup PR. Never bypass organization policy, change authentication or drop production approvals.
+Separate repository settings and external services require their own authority. Check before and after values. Obtain specific permission for auto-merge, required checks, integrations, access rights and billing changes. The host rule in section 2 needs none. Document any pending setting, location, value, timing, owner and verification method on the PR. Avoid requiring a new check before it can run on the setup PR. Never bypass organization policy, change authentication or drop production approvals.
 
 ## 3. Verify and publish a Draft
 
@@ -37,4 +50,4 @@ Separate repository settings and external services require their own authority. 
 2. Read the entire `git -C <folder> diff --cached`. Run project validation such as actionlint, Bash syntax checks and safe project commands. Compare trigger counts before and after for Draft, Ready, updates, retries, failures, scheduled runs and CD. Account for every path in `inspect`. Never execute untrusted code under `pull_request_target` or with write credentials. Never suppress test failures.
 3. Send JSON on stdin to `PF setup --publish`. Provide the reviewed `tree` and the complete `inspected` path array. Supply five strings covering `changes` and triggers, `checks` and results, `cost` and monthly assumptions, `release` candidate and gates, and `remaining` administrative actions, unknowns and follow-up checks. Avoid shell interpolation. Retry only with the same reviewed tree. The command pushes a dedicated branch and opens a Draft.
 4. Return the URL, results, estimate and outstanding steps. Keep setup separate from normal workers. Apply the project's current CI and merge rules. Never dispatch an unmerged workflow. The worktree retains staged files after publishing. Verify the published tree and absence of unsent or untracked changes before cleanup. Never force removal.
-5. After merge, repeat `PF setup` and inspect actual runs. If needed, use one authorized small change to verify Draft, Ready, current SHA checks, merge and review collection. Exercise a failing CD gate without releasing. Resolve duplication or incomplete configuration before starting at scale. For an unattended run, tell the user which host permissions the workers need, including Git pushes to `pr-factory/` branches, `gh api` writes, project tests and `PF merge`. The user configures them in the host. Never change them yourself. If a merge deploys to production, say so. Hand off permissions, quota, five-slot capacity, CI mode and monitoring responsibilities to the launcher.
+5. After merge, repeat `PF setup` and inspect actual runs. If needed, use one authorized small change to verify Draft, Ready, current SHA checks, merge and review collection. Exercise a failing CD gate without releasing. Resolve duplication or incomplete configuration before starting at scale. Confirm that `permissions.missing` is empty. If a merge deploys to production, say so. Hand off permissions, quota, five-slot capacity, CI mode and monitoring responsibilities to the launcher.

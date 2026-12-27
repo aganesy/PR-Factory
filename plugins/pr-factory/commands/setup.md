@@ -1,5 +1,5 @@
 ---
-description: Audit CI costs and prepare a PR for repository setup
+description: Audit CI costs and host permissions and prepare a PR for repository setup
 disable-model-invocation: true
 ---
 

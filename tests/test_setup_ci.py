@@ -114,6 +114,35 @@ class Bootstrap(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no setup changes"):
             self.setup_ci(check=True, existing=True)
 
+    def test_host_rule_is_the_only_setting_setup_can_add(self):
+        report = self.setup_ci()["permissions"]
+        self.assertEqual([], report["missing"])
+        self.assertNotIn("proposed", report)
+        for name, text in ((ci.HELPER, "helper"), (ci.HOST, '{"permissions":{"allow":["Read"],"deny":["X"]}}')):
+            Path(name).parent.mkdir(parents=True, exist_ok=True)
+            Path(name).write_text(text)
+        pf.git("add", "-f", ".claude")
+        pf.git("commit", "-m", "install")
+        pf.git("push", "origin", "main")
+        report = self.setup_ci()["permissions"]
+        rule = f"Bash(python3 {ci.HELPER} --repo {t.REPO} *)"
+        self.assertEqual([rule], report["missing"])
+        self.assertEqual({"permissions": {"allow": ["Read", rule], "deny": ["X"]}}, report["proposed"])
+        folder = Path(self.setup_ci(prepare=True, existing=True)["folder"])
+        for wrong in ({"permissions": {"allow": ["Read", rule, "Bash"], "deny": ["X"]}},
+                      {"permissions": {"allow": ["Read", rule]}}, {}):
+            (folder / ci.HOST).write_text(json.dumps(wrong))
+            pf.git("add", ci.HOST, cwd=folder)
+            with self.assertRaisesRegex(ValueError, "may only add"):
+                self.setup_ci(check=True, existing=True)
+        (folder / ci.HOST).write_text(json.dumps(report["proposed"], indent=2) + "\n")
+        pf.git("add", ci.HOST, cwd=folder)
+        report = self.setup_ci(check=True, existing=True)
+        self.assertEqual([ci.HOST], report["files"])
+        self.setup_ci(self.decision(report), publish=True, existing=True)
+        self.assertEqual([], ci.pending(self.f, launch=True))
+        self.assertEqual(1, len(ci.pending(self.f)))
+
     def test_setup_cannot_publish_project_instructions(self):
         folder = self.prepared()
         for doc in ("AGENTS.md", "CLAUDE.md"):
