@@ -28,11 +28,12 @@ DEP = "dependency:pending"
 WATCH = "review:watch"
 DISPATCH = "ci:dispatch"
 STATIC = "pr-factory/static"
-MERGE_HOLDS = {BLOCK, ASK, DEP, WORK}
+REFUSED = "merge:refused"
+MERGE_HOLDS = {BLOCK, ASK, DEP, WORK, REFUSED}
 LABELS = {
     MARK: "116329", WORK: "0969da", ASK: "fbca04", BLOCK: "b60205",
     DEP: "d4c5f9", WATCH: "bfdadc", DISPATCH: "5319e7",
-    REVIEW: "8250df", VERIFY: "bf8700",
+    REVIEW: "8250df", VERIFY: "bf8700", REFUSED: "b60205",
     **{f"slot:{s}": "c5def5" for s in SLOTS},
     **dict(zip(PRIORITIES, ("b60205", "d93f0b", "fbca04", "c2e0c6"))),
 }
@@ -481,6 +482,7 @@ class Factory:
                     age_minutes=int((time.time() - monitor.epoch(created)) // 60) if created else None,
                     holds=sorted(tags(first) & {ASK, DEP, BLOCK}))
         return dict(open=[summary(p) for p in opened], oldest_waiting=oldest,
+                    refused=sorted(p["number"] for p in opened if REFUSED in tags(p)),
                     pending={k: sorted(v) for k, v in pending.items()},
                     counts={k: len(v) for k, v in pending.items()})
 
@@ -778,6 +780,20 @@ class Factory:
             elif p.get("mergeable_state") in ("blocked", "behind"):
                 verdict["ci"] = "held by branch rules"
         return verdict
+
+    def refuse(self, n, s, sha):
+        """The host can deny a merge before the helper even runs."""
+        p = self.get(n)
+        check(s in self.active and delegate(p, self.active) == s and not p["draft"]
+              and p["state"] == "open" and head(p) == sha, "expected assigned Ready PR at this head")
+        if REFUSED not in tags(p):
+            self.labels(n, add=[REFUSED])
+        current = self.get(n)
+        check(REFUSED in tags(current), "merge refusal not confirmed; retain the local skip")
+        self.note_once(n, f"merge refused {sha}",
+                       f"The host refused the merge of {sha}. Continue other work. "
+                       f"Only the operator may clear `{REFUSED}` after resolving the refusal.")
+        return summary(current)
 
     def merge(self, n, s, sha, method=None):
         p = self.get(n)
@@ -1093,7 +1109,7 @@ class Factory:
             elif p.get("merged_at") and WATCH in tags(p):
                 self.labels(n, remove=[WATCH])
                 p = self.get(n)
-        if p["state"] == "open" and DISPATCH in tags(p):
+        if p["state"] == "open" and DISPATCH in tags(p) and REFUSED not in tags(p):
             result = self.dispatch(n, sha)
             if result["ci"] in ("failed", "cancelled", "check merge", "check delivery"):
                 return p, result
@@ -1196,10 +1212,10 @@ def args():
     cli.add_argument("--repo", help="pin operations to the detected GitHub repository")
     sub = cli.add_subparsers(required=True, dest="cmd")
     for name in ("target", "setup", "status", "start", "draft", "answer", "next", "explore", "propose", "claim",
-                 "checkout", "handoff", "ready", "merge", "decide", "dispatch", "review", "verify",
+                 "checkout", "handoff", "ready", "merge", "refuse", "decide", "dispatch", "review", "verify",
                  "rework", "scan", "show", "context", "feedback", "seen", "reconcile", "block", "unblock"):
         cmd = sub.add_parser(name)
-        if name in ("next", "propose", "claim", "handoff", "review", "verify", "ready", "merge", "rework"):
+        if name in ("next", "propose", "claim", "handoff", "review", "verify", "ready", "merge", "refuse", "rework"):
             cmd.add_argument("--active", type=active_slots, default=SLOTS)
         if name == "setup":
             mode = cmd.add_mutually_exclusive_group()
@@ -1358,7 +1374,7 @@ def main(a):
     params = n, a.slot, a.sha
     if cmd == "claim":
         return f.claim(*params, getattr(a, "skip", ()))
-    if cmd in ("checkout", "rework"):
+    if cmd in ("checkout", "rework", "refuse"):
         return getattr(f, cmd)(*params)
     if cmd == "merge":
         return f.merge(*params, a.method)

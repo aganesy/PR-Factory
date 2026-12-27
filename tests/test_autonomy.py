@@ -104,6 +104,29 @@ class Merging(unittest.TestCase):
             self.assertEqual(f.next(3, skip=[1])["action"], "discover")
             self.assertIn(pf.VERIFY, pf.tags(hub.get(1)))
 
+    def test_refusal_survives_a_fresh_process_and_reassignment_without_suppressing_review(self):
+        from test_discovery import cli
+        with fixture() as (f, hub):
+            sha = self.ready(f, hub)
+            hub.runs = [run(sha)]
+            for slot, old in ((2, sha), (1, "0" * 40)):
+                with self.assertRaises(pf.Error):
+                    cli("refuse", 1, slot, old)
+            self.assertEqual(cli("next", 1)["action"], "merge")
+            for _ in range(2):
+                self.assertIn(pf.REFUSED, cli("refuse", 1, 1, sha)["labels"])
+            self.assertEqual(1, sum("merge refused" in body for _, body in hub.comments))
+            self.assertEqual([1], cli("status")["refused"])
+            self.assertEqual(cli("next", 1)["action"], "discover")
+            self.assertEqual(cli("next", 2, "--active", "2,3")["action"], "review")
+            with self.assertRaisesRegex(pf.Error, "hold"):
+                cli("merge", 1, 2, sha, "--active", "2,3")
+            self.assertEqual([], hub.merges)
+            f.draft(t.spec(2))
+            self.assertIn("implement", [cli("next", i)["action"] for i in pf.SLOTS])
+            f.labels(1, remove=[pf.REFUSED])  # operator resolved the policy
+            self.assertEqual(cli("next", 2, "--active", "2,3")["action"], "merge")
+
     def test_claim_honors_a_skipped_review(self):
         prs = [dict(number=1, draft=False, state="open", title="", html_url="", head=dict(sha="a", ref="pr-factory/x"), body="",
                     labels=[{"name": x} for x in (pf.MARK, "P1", "slot:1", pf.REVIEW)]),

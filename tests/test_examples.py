@@ -38,7 +38,7 @@ class WorkflowTests(unittest.TestCase):
             *'/merge'*) echo "$*" >> merges; echo '{"merged":true}' ;;
             *'/pulls/22') jq -n '{state:"open",draft:false,head:{sha:(env.ACTUAL // env.HEAD_SHA),
               repo:{full_name:env.GITHUB_REPOSITORY},ref:"pr-factory/x"},
-              base:{ref:"main"},user:{login:"owner"},labels:[{name:"pr-factory"}]}' ;;
+              base:{ref:"main"},user:{login:"owner"},labels:[{name:"pr-factory"}, {name:(env.HOLD // "P2")}]}' ;;
             *) return 99 ;;
           esac
         }
@@ -71,6 +71,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse((self.d/"merges").exists())
         self.assertEqual(0, self.bash(script, MERGE="true", RESULT="success"))
         self.assertIn("sha=" + "a"*40, (self.d/"merges").read_text())
+
+    def test_auto_merge_respects_a_shared_refusal_but_still_publishes_static(self):
+        script = self.static["jobs"]["publish"]["steps"][0]["run"]
+        self.assertEqual(0, self.bash(script, MERGE="true", RESULT="success", HOLD="merge:refused"))
+        self.assertTrue((self.d/"statuses").exists())
+        self.assertFalse((self.d/"merges").exists())
 
     def test_hourly_daily_and_release(self):
         self.assertEqual([{"cron": "17 0-16,18-23 * * *"}], self.hourly["on"]["schedule"])
