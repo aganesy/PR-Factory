@@ -188,9 +188,13 @@ class Repository(unittest.TestCase):
         git("push", "origin", "main")
         self.hub = GitHub(remote)
         self.addCleanup(self.clean)
-        self.addCleanup(patch.stopall)
-        patch.object(pf, "request", self.hub).start()
-        self.m_origin = patch.object(pf, "origin").start()
+        # Keep the class-wide Git identity alive between tests, even on a clean runner.
+        request_patch = patch.object(pf, "request", self.hub)
+        request_patch.start()
+        self.addCleanup(request_patch.stop)
+        self.origin_patch = patch.object(pf, "origin")
+        self.origin_patch.start()
+        self.addCleanup(self.origin_patch.stop)
         self.f = pf.Factory(REPO)
         self.f.setup()
 
@@ -229,7 +233,7 @@ class Repository(unittest.TestCase):
             target.write_bytes(old)
 
     def test_origin_rejects_wrong_fork(self):
-        patch.stopall()
+        self.origin_patch.stop()
         with self.assertRaises(pf.Error):
             pf.origin(REPO)
         with patch.object(pf, "git", side_effect=["https://github.com/owner/project.git",
