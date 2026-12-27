@@ -2,7 +2,7 @@
 
 **A development architecture for solo developers aiming to merge 100 small pull requests a day.**
 
-Start with an empty backlog. Five AI workers look for improvements across the repository, open focused Drafts, implement them in parallel and fix problems in follow-up PRs. This repository distributes the architecture as a skill that Claude Code and Codex can run.
+Start with an empty backlog. Five independent AI sessions look for improvements across the repository, open focused Drafts, implement them in parallel and fix problems in follow-up PRs. This repository distributes the architecture as a skill that Claude Code and Codex can run.
 
 [Install](#installation) · [Principles](#principles) · [Workflow](#from-request-to-release) · [Architecture](#runtime-architecture) · [CI/CD](#cicd) · [Monitoring](#post-merge-monitoring) · [License](#license)
 
@@ -72,7 +72,20 @@ Installing the plugin leaves project instructions unchanged. Use `request` to in
 
 **Start needs no task, argument or existing PR, and the run asks for nothing.** It authorizes repository-wide investigation and ongoing Draft creation, implementation, review and merging until you stop it. Workers take the option they recommend, record it on the PR and continue. `request` is your only point of intervention. Use `stop` in the launcher to end the run. Continuous analysis consumes subscription quota even when there are no incoming requests.
 
-Keep one launcher open per repository. It uses native child IDs and acknowledgements to confirm the active roster and replaces only confirmed vacancies. Other conversations can submit requests. Five workers require capacity for five children in addition to the launcher. Host limits, permissions and subscription usage determine actual concurrency and duration.
+### Independent worker sessions
+
+Keep one launcher open per repository. It starts up to five fresh conversations with distinct host IDs, histories and workspaces. Subagents are never a fallback. Other conversations can submit requests. Host permissions, subscription usage, session lifetimes and capacity determine actual concurrency. Each session uses the operator's subscription. Verify overage and extra credits are disabled.
+
+| Host | Separate cloud workspaces | Separate local processes |
+| --- | --- | --- |
+| Claude Code | [Project threads](https://code.claude.com/docs/en/claude-projects) or [`claude --cloud`](https://code.claude.com/docs/en/claude-code-on-the-web) once per slot | [`claude --bg`](https://code.claude.com/docs/en/cli-reference) in a dedicated worktree |
+| Codex | [Cloud tasks](https://learn.chatgpt.com/docs/environments/cloud-environments) through independent host threads or experimental `codex cloud exec` with a verified environment | [`codex exec --json`](https://learn.chatgpt.com/docs/non-interactive-mode) in a separate background terminal and worktree per slot |
+
+The launcher prefers an approved cloud workspace per worker. A cloud chat may lack permission to create other sessions. Check independent thread support or the official CLI before starting. Cloud workers need the same trusted skill installation, operator account and target access, including Git pushes and PR writes. Local processes share CPU, memory and storage. For compute isolation, use separate cloud workspaces or provisioned machines. No host promises dedicated cores.
+
+The [session procedure](plugins/pr-factory/skills/pr-factory/references/sessions.md) uses one empty coordination Draft per run. Each worker acknowledges its slot. Only the launcher activates confirmed sessions. The Draft keeps the roster across workspaces and stays out of the work queue. Closing it stops new worker operations at the next check. Verify actual exits in the host before replacing workers. Keep the Draft unmerged. Launching on a repository with push-triggered workflows can incur CI charges. Exclude the coordination branch during setup.
+
+Before upgrading, stop old sessions. Refresh any project-installed copies and run setup again to add the refusal label and update existing auto-merge workflows.
 
 ### Set up a project
 
@@ -133,7 +146,7 @@ flowchart TD
 
 ### Continuous discovery
 
-`start` launches up to five native workers. Each begins a different investigation on the audited commit while the launcher confirms the roster. Each completed investigation rotates the worker to another area. Even a single available worker covers all five areas.
+`start` launches up to five independent sessions. Each begins a different investigation on the audited commit while the launcher confirms the roster. Each completed investigation rotates the worker to another area. Even a single available worker covers all five areas.
 
 | Initial slot | Area | Example investigation |
 | --- | --- | --- |
@@ -162,7 +175,7 @@ Create Drafts for settled changes. Use `needs-input` only when the user explicit
 
 ## Runtime architecture
 
-Up to five autonomous sessions share implementation, fixes, review and investigation. Each reads the current PRs and uses a separate branch and Git worktree per implementation. GitHub PRs hold all shared work state. The host tracks running child processes.
+Up to five autonomous sessions share implementation, fixes, review and investigation. Each reads the current PRs and uses a separate branch and Git worktree per implementation. GitHub PRs hold all shared work state. The host tracks the actual session IDs and process state.
 
 | GitHub record | Purpose |
 | --- | --- |
@@ -173,6 +186,8 @@ Up to five autonomous sessions share implementation, fixes, review and investiga
 | Draft, Ready, Merged | Implementation, locally verified change and integrated work |
 | `working`, `needs-input`, `dependency:pending`, `blocked` | Active work, question held by the user during intake, prerequisite or hold |
 | `review:pending`, `verify:pending` | Outstanding review of the final change or verification of a merged fix |
+| `merge:refused` | A denied merge stays excluded through restarts, replacement and handoff. Review and other work continue. |
+| `pr-factory/sessions` Draft | Session acknowledgements and the active roster. Close on stop. |
 | `review:watch`, `ci:dispatch` | Detect new heads after early review and reconcile standard CI |
 | Comments, reviews and checks | Decisions, handoffs, test results, SHAs, fix references and CI outcomes |
 
@@ -231,6 +246,10 @@ A trusted workflow tests the specified SHA without write access or production se
 Workers merge with `PF merge`, also in projects with their own CI. The helper checks the current head since its latest Ready event. Standard CI requires a fresh `pr-factory/static` success. Custom CI can also qualify with a successful push or pull request workflow that ran at least one successful job on that head. A workflow with only skipped jobs cannot qualify. Failed or running checks prevent a worker merge. GitHub then merges only that SHA. Branch rules still apply. Success reported only by an external service does not count as evidence. With `PR_FACTORY_AUTO_MERGE=true`, the standard workflow can merge directly after its own static checks and GitHub branch protections pass. It does not run the worker’s cross-workflow checks. Merges made with the workflow token do not start other push workflows, so prefer worker merges if deployment depends on them.
 
 ### Scheduled tests and release
+
+If a host denies a merge, `PF refuse N S SHA` records the denial on the affected PR. The worker selector, direct merge command and provided static workflow respect `merge:refused` until the operator resolves the cause and removes the label. A local `--skip` still handles temporary review or verification delays. If GitHub denies the label write too, share the exclusion with replacements and report it. External merge automation must check this label separately.
+
+Each `PF ready` test batch gets a private temporary directory, `PR_FACTORY_SLOT` and `PR_FACTORY_PR`. Common numeric and build tools default to a single thread for the batch. Limit other runners explicitly and isolate shared databases and ports.
 
 Merge queues are optional. Combined integration failures create follow-up work without gating merges. Pin `main` at the start of scheduled runs. The daily suite covers the overlapping hourly window when conditions match. At release, rerun every test against the fixed candidate. Publish only verified artifacts even if `main` advances.
 

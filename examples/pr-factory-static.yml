@@ -85,6 +85,14 @@ jobs:
           gh api -X POST "$endpoint/statuses/$HEAD_SHA" -f state="$state" \
             -f context=pr-factory/static -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           if [[ "$state" == success && "$MERGE" == true ]]; then
+            # A host refusal can arrive while checks are running. Keep publishing CI.
+            current_pr=$(gh api "$endpoint/pulls/$PR")
+            jq -e '.state == "open" and .draft == false and .head.sha == env.HEAD_SHA
+              and (.labels | type == "array")' <<<"$current_pr" >/dev/null
+            if jq -e 'any(.labels[]; .name == "merge:refused")' <<<"$current_pr" >/dev/null; then
+              echo "The operator must resolve a previous merge refusal."
+              exit 0
+            fi
             gh api -X PUT "$endpoint/pulls/$PR/merge" -f sha="$HEAD_SHA" -f merge_method=squash |
               jq -e '.merged == true'
           fi

@@ -148,6 +148,9 @@ class GitHub:
         n = int(parts[1])
         p = self.get(n)
         if parts[0] == "pulls" and len(parts) == 2:
+            if method == "PATCH":
+                assert set(data) <= {"body", "state"}
+                p.update(data)
             return p
         action = parts[2]
         if action == "merge":

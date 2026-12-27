@@ -12,6 +12,10 @@ Use the connected session in Claude Code cloud environments. Check `PF setup` fo
 4. Check organization and repository Actions policies, allowed actions, runners, token permissions, rulesets, required check names and sources, approvals, signatures, merge methods, queues, protected environments, Draft support and permissions to push workflow files. Treat `unknown`, 403 and 404 as unresolved. Identify where an administrator can verify them.
 5. Estimate before and after costs using recent job runtimes, retries, matrix size, runner type, storage and external charges. Use the expected daily volume (`--daily-prs`, default 100). For private standard GitHub-hosted Linux, round each job up to a minute before multiplying. The standard 30-day minimum is `30 × (2 × daily Ready events + 23 + 1)` minutes. Add longer jobs, retries, CD and existing automation. Check actual limits, alerts and remaining allowance. Avoid quoting unverified prices. Existing CI may run even on the first setup push and Draft. Resolve any unsafe deployment or excessive expense before sending it.
 
+### Independent session readiness
+
+Verify the [target session mode](sessions.md), active subscription, cloud repository attachment, host capacity, login, PR access and trusted matching installations. Test Git and GitHub access from each environment. For cloud launch, verify the official client can clone directly from GitHub. Keep local history and changes off the wire. In local mode check workspace trust, CPU, RAM, disk, parallel test limits, ports and test database isolation. Account for one unmerged coordination Draft per run and suppress CI on that branch. Ensure the `merge:refused` label exists. Adapt existing automatic merge jobs to recheck it before merging. Update previously installed static workflows through the setup PR. Do not start model sessions during an audit.
+
 ## 2. Prepare the missing pieces
 
 ### Host permissions first

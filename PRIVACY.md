@@ -6,10 +6,11 @@ PR-Factory is an open-source developer tool distributed by [aganesy](https://git
 
 - Your AI host can process your prompts, repository content, code changes, test output and GitHub discussions as part of a session. Its own settings and terms apply.
 - An explicit `start` authorizes ongoing repository analysis, GitHub changes through PRs and their merge into the default branch even with an empty backlog. Workers inspect tracked files, test behavior and publish verified findings, evidence and proposed changes on PRs. Use `stop` in the launcher to end the run.
+- Independent sessions receive the repository, operator login, audited commit, work instructions and scope restrictions. Cloud dispatch requires an approved environment that can clone the repository. Claude Code can upload local history and changes when a GitHub connection is missing. Use the GitHub App and verify direct cloning before cloud dispatch. The coordination Draft stores public slot identifiers, generation numbers, acknowledgements and installation and policy fingerprints. These are not credentials. Host session IDs stay in the host.
 - Git and the authenticated GitHub CLI read repository metadata, account names, Git history, pull requests, comments, reviews and workflow runs. Operations you request can send code, commit identities, descriptions, assignees, labels and verification notes to GitHub. An explicit setup request can create labels and propose GitHub Actions changes in a Draft PR. Changing project instructions requires a separate routing opt-in.
 - The local helper reads GitHub feedback to identify events and detect edits. By default, workers see only identifiers for external reports. Explicitly authorized GitHub review bots can supply report text to the AI host for selected events.
 - Your repository's visibility controls who can see those records. Public pull requests, commits and discussions can be read by anyone. Never include credentials, private customer data or sensitive logs in requests or reports.
-- Project commands run on your machine with your account's access. Use a trusted checkout and an isolated test environment. Your project's own commands and workflows may use other services.
+- Project commands run in the selected workspace with your account's access. Use a trusted checkout and an isolated test environment. Your project's own commands and workflows may use other services.
 
 ## GitHub authentication
 
