@@ -13,7 +13,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / ".pr-factory"), str(ROOT)]
+sys.path[:0] = [str(ROOT / "plugins/pr-factory/skills/pr-factory/scripts"), str(ROOT)]
 import install
 import pr as pf
 
@@ -193,6 +193,10 @@ class Repository(unittest.TestCase):
         out = pf.main(type("Args", (), {"cmd": "start", "repo": REPO}))
         self.assertEqual(5, len(set(out["prompts"])))
         self.assertFalse(out["in_progress"])
+        for prompt in out["prompts"]:
+            self.assertIn(str(pf.SKILL_DIR / "references/worker.md"), prompt)
+            self.assertIn(str(pf.SKILL_DIR / "scripts/pr.py"), prompt)
+            self.assertIn(str(Path.cwd()), prompt)
 
     def test_install_and_discovery(self):
         Path("AGENTS.md").write_text("Keep this\n")
@@ -204,7 +208,7 @@ class Repository(unittest.TestCase):
             self.assertTrue(skill.startswith("---\nname: pr-factory\n"))
             self.assertIn("start", skill)
             self.assertIn("request", skill)
-        target = Path(".pr-factory/pr.py")
+        target = Path(".agents/skills/pr-factory/scripts/pr.py")
         old = target.read_bytes()
         try:
             target.write_text("local changes")

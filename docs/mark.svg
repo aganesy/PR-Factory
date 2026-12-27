@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>PR-Factory</title>
+  <rect x="2" y="2" width="124" height="124" rx="30" fill="#10343a"/>
+  <g fill="none" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M39 96V32" stroke="#f0fdfa"/>
+    <path d="M89 94V71Q89 48 65 48H39" stroke="#5eead4"/>
+    <path d="M39 32v64" stroke="#f0fdfa"/>
+    <path d="M65 32 49 48l16 16" stroke="#5eead4"/>
+    <g fill="#10343a" stroke="#f0fdfa"><circle cx="39" cy="29" r="9"/><circle cx="39" cy="97" r="9"/></g>
+    <circle cx="89" cy="97" r="9" stroke="#5eead4" fill="#10343a"/>
+  </g>
+</svg>

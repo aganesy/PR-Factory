@@ -12,35 +12,61 @@ PR-Factory は、複数のAIが並行して開発し、小さな変更を継続�
 
 ## 導入方法
 
-[Claude Code用のSkill](.claude/skills/pr-factory/SKILL.md) と [Codex用のSkill](.agents/skills/pr-factory/SKILL.md) は、同じ[受付手順](.pr-factory/operations.md)、[作業手順](.pr-factory/worker.md)、[GitHub操作スクリプト](.pr-factory/pr.py)を使います。GitHubのPRに作業状態を保存し、各セッションが必要なときに読み取ります。
+**Claude Code、Codex、Skills CLIのいずれかで導入できます。** 同じホストに複数の方法でインストールすると、同じSkillが重複して表示されることがあります。配布元はこのGitHubリポジトリです。
 
-### 1. 開発対象のリポジトリに追加する
+実行にはPython 3.10以上、Git、認証済みのGitHub CLI（`gh`）が必要です。開発対象のGitHub.comリポジトリで、本人のアカウントにブランチ、PR、ラベルの書き込み権限が必要です。`origin` の取得先と送信先は同じリポジトリにします。
 
-Python 3.10以上、Git、GitHub CLI（`gh`）、Claude Code または Codex を用意します。GitHub.comの同一リポジトリ内で、本人のアカウントにブランチ・PR・ラベルの書き込み権限が必要です。Gitの `origin` の取得先と送信先を同じリポジトリに設定してください。
+### Claude Code
 
-```bash
-git clone https://github.com/aganesy/PR-Factory.git
-python3 PR-Factory/install.py /path/to/project --dry-run
-python3 PR-Factory/install.py /path/to/project
+Claude Codeの会話で実行します。
+
+```text
+/plugin marketplace add aganesy/PR-Factory
+/plugin install pr-factory@aganesy
+/reload-plugins
 ```
 
-Windowsでは `python3` を `py -3` に置き換えられます。インストーラーは両方のSkillと共通ファイルを配置し、既存の `AGENTS.md` と `CLAUDE.md` の末尾に開発依頼の受付手順を追記します。追記を省くには `--no-route` を指定します。既存のSkillと内容が異なる場合は上書きせずに終了します。導入したファイルをレビューし、作業する各環境に反映してください。
+### Codex
 
-### 2. Skillを呼び出す
+ターミナルで実行してから、開発対象のリポジトリで新しい会話を開きます。
 
-導入先で新しい会話を開きます。`OWNER/REPO` は開発対象のリポジトリに置き換えてください。最初にsetupでラベルを準備し、Draft時のCI、Ready時の静的CIとマージ条件を確認してからstartを実行します。
+```bash
+codex plugin marketplace add aganesy/PR-Factory
+codex plugin add pr-factory@aganesy
+codex plugin list --marketplace aganesy
+```
 
-| 操作 | Claude Code | Codex |
+### Skills CLIでSkill単体を導入
+
+開発対象のリポジトリで実行します。Claude CodeとCodexの両方に同じ[Skill](plugins/pr-factory/skills/pr-factory/SKILL.md)を配置します。
+
+```bash
+npx skills add aganesy/PR-Factory --skill pr-factory --agent claude-code codex --copy
+```
+
+既存の `install.py` を使う場合や旧版から移行する場合は、[直接導入と更新](docs/distribution.md#直接導入と更新)を参照してください。
+
+### 使い方
+
+初回は `OWNER/REPO` を開発対象に置き換えてsetupを実行します。ラベル、Draft時のCI、Ready時の静的CIとマージ条件を確認してからstartを実行してください。
+
+| 操作 | Claude Codeのプラグイン | Codexのプラグイン |
 | --- | --- | --- |
-| GitHubのラベルを準備 | `/pr-factory setup OWNER/REPO` | `$pr-factory setup OWNER/REPO` |
-| 自律作業を起動 | `/pr-factory start OWNER/REPO 入力フォームの改善` | `$pr-factory start OWNER/REPO 入力フォームの改善` |
-| 別の会話から追加依頼 | `/pr-factory request 入力途中の下書きを復元したい` | `$pr-factory request 入力途中の下書きを復元したい` |
-| 質問に回答 | `/pr-factory answer 42 同じタブに限定` | `$pr-factory answer 42 同じタブに限定` |
-| 状況確認・停止 | `/pr-factory status` · `/pr-factory stop` | `$pr-factory status` · `$pr-factory stop` |
+| ラベルの準備 | `/pr-factory:setup OWNER/REPO` | `$pr-factory:pr-factory setup OWNER/REPO` |
+| 最大5枠を起動 | `/pr-factory:start OWNER/REPO 入力フォームの改善` | `$pr-factory:pr-factory start OWNER/REPO 入力フォームの改善` |
+| 別の会話から依頼 | `/pr-factory:request 途中の下書きを復元したい` | `$pr-factory:pr-factory request 途中の下書きを復元したい` |
+| 質問に回答 | `/pr-factory:answer 42 同じタブに限定` | `$pr-factory:pr-factory answer 42 同じタブに限定` |
+| 状況確認 | `/pr-factory:status` | `$pr-factory:pr-factory status` |
+| 起動元で停止 | `/pr-factory:stop` | `$pr-factory:pr-factory stop` |
+| 通常の開発依頼も受付に誘導 | `/pr-factory:route` | `$pr-factory:pr-factory route` |
 
-5セッションの起動は各ホストのサブエージェント機能が担います。起動元とは別に5つの子を許可できる環境で使用してください。並列上限、権限、利用枠、起動元の終了によって実際の稼働数が変わります。親の会話を開いたまま、別の会話でrequestを実行できます。最初の依頼がすでに決まっている場合はrequestを先に実行します。
+Codexでは `$` からインストール済みのPR-Factoryを選択できます。Skill単体の場合は、Claude Codeで `/pr-factory request ...`、Codexで `$pr-factory request ...` のように操作名をスペースで続けます。
 
-### 3. CIを接続する
+プラグインを追加しただけでは対象リポジトリにファイルを書き込みません。通常の開発依頼にも受付手順を適用する場合だけ `route` を実行し、`AGENTS.md` と `CLAUDE.md` への追記を確認します。手順を確実に指定するには `request` を使います。
+
+起動元とは別に5つの子を許可できるホストを想定します。実際の並列数と継続時間は、ホストの上限、権限、契約の残量に依存します。起動元を開いたまま、別の会話から追加依頼を送れます。
+
+### CIを接続する
 
 既存のCIを利用するか、以下の設定例を導入先の `.github/workflows/` に同名で配置して既定ブランチに反映します。インストーラーはCIやリポジトリ設定を変更しません。
 
@@ -85,7 +111,7 @@ flowchart TD
 
 ### 別セッションからの追加依頼
 
-自律作業が進んでいる間も、別の会話から要望を追加できます。導入先の `AGENTS.md` と `CLAUDE.md` に共通の受付手順を記載し、どのセッションでも既存のコード、テスト、関連PRを確認してからGrillingを行います。
+自律作業が進んでいる間も、別の会話から要望を追加できます。各セッションは[共通の受付手順](plugins/pr-factory/skills/pr-factory/references/operations.md)に従い、既存のコード、テスト、関連PRを確認してからGrillingを行います。
 
 たとえば「フォームを閉じても入力内容を残したい」という依頼では、「別端末でも復元する必要がありますか」と、設計を左右する点を一問ずつ確認します。確定した変更から順にDraftを作ります。未決事項は該当するDraftに質問として残し、回答があるまで `needs-input` を付けます。
 
@@ -209,7 +235,10 @@ Skillは Claude Code または Codex で最大5つの自律セッションを起
 
 ## 動作確認と制限
 
+[配布構成と動作確認](docs/distribution.md)に、マーケットごとの配置、旧版からの移行、パッケージの検証とZIP作成の手順を記載しています。
+
 ```bash
+python3 tools/package.py
 python3 -m unittest discover -s tests -v
 ```
 

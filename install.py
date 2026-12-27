@@ -1,57 +1,38 @@
-"""Install PR-Factory into an existing project. Does not contact GitHub or start AI."""
+"""Install the self-contained skill into a project without any network or AI calls."""
 import argparse
+import hashlib
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 
-SOURCE = Path(__file__).resolve().parent
-FILES = (".agents/skills/pr-factory/SKILL.md", ".claude/skills/pr-factory/SKILL.md",
-         ".pr-factory/pr.py", ".pr-factory/worker.md", ".pr-factory/operations.md",
-         ".pr-factory/.gitignore")
-MARK = "<!-- pr-factory:route:v1 -->"
+from tools.package import SKILL, SKILL_FILES
+
+ROUTE = runpy.run_path(str(SKILL / "scripts/route.py"))
+# Known, unmodified project entrypoints from the first PR-Factory implementation.
+LEGACY = {
+    ".claude": "b4513ef65272c73326d14fc5a2be86a94dec1aa20c4f7a486245bfd2d2aa5e77",
+    ".agents": "e6b1ddcae9f69774c0c98a1b0e3c700bd7c46be1de4cb80f6dbeef5339cdc107",
+}
 
 
-def install(root, route=True, dry_run=False):
-    root = root.resolve()
-    top = subprocess.check_output(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
-                                  text=True).strip()
-    if Path(top).resolve() != root:
-        raise ValueError("pass the root of an existing git checkout")
+def install(root, route=True, dry_run=False, upgrade=False):
+    root = ROUTE["repository"](root)
     changes = {}
-
-    def safe(rel):
-        target = root / rel
-        if target.resolve() != target or (target.exists() and not target.is_file()):
-            raise ValueError(f"refusing symlink or non-file: {rel}")
-        return target
-
-    for rel in (*FILES, "LICENSE"):
-        path = safe(rel if rel != "LICENSE" else ".pr-factory/LICENSE")
-        content = (SOURCE / rel).read_bytes()
-        if path.exists():
-            if path.read_bytes().replace(b"\r\n", b"\n") != content.replace(b"\r\n", b"\n"):
-                raise ValueError(f"existing file differs; review before installing: {path}")
-        else:
+    for host, previous in LEGACY.items():
+        for rel in SKILL_FILES:
+            path = ROUTE["safe"](root, f"{host}/skills/pr-factory/{rel}")
+            content = (SKILL / rel).read_bytes()
+            if path.exists():
+                existing = path.read_bytes().replace(b"\r\n", b"\n")
+                if existing == content.replace(b"\r\n", b"\n"):
+                    continue
+                if not (upgrade and rel == "SKILL.md" and hashlib.sha256(existing).hexdigest() == previous):
+                    raise ValueError(f"existing file differs; review before installing: {path}")
             changes[path] = content
     if route:
-        for doc, prefix in (("AGENTS.md", "$"), ("CLAUDE.md", "/")):
-            path = safe(doc)
-            existing = path.read_bytes() if path.exists() else b""
-            if MARK.encode() in existing:
-                continue
-            text = (f"{MARK}\n## PR-Factory\n\n"
-                    f"For new development requests, use {prefix}pr-factory request and read "
-                    ".pr-factory/operations.md before editing. Split agreed changes into "
-                    "small GitHub Draft PRs. Do not start workers for intake. "
-                    "Assigned PR-Factory workers follow .pr-factory/worker.md instead. "
-                    "Questions and read-only work do not publish anything.\n"
-                    "<!-- /pr-factory:route -->\n")
-            changes[path] = existing + (b"\n\n" if existing else b"") + text.encode()
-    for path, content in changes.items():
-        print(path.relative_to(root))
-        if not dry_run:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(content)
+        changes.update(ROUTE["changes_for"](root, upgrade))
+    ROUTE["apply"](root, changes, dry_run)
     return changes
 
 
@@ -60,8 +41,9 @@ if __name__ == "__main__":
     p.add_argument("target", type=Path)
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--no-route", action="store_true", help="leave AGENTS.md and CLAUDE.md alone")
+    p.add_argument("--upgrade", action="store_true", help="migrate only known, unmodified v1 entries")
     args = p.parse_args()
     try:
-        install(args.target, not args.no_route, args.dry_run)
+        install(args.target, not args.no_route, args.dry_run, args.upgrade)
     except (OSError, ValueError, subprocess.CalledProcessError) as e:
         sys.exit(str(e))

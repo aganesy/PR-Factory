@@ -1,12 +1,12 @@
 # 受付・起動・停止
 
-`PF` は対象リポジトリのルートで実行する `python3 .pr-factory/pr.py --repo OWNER/REPO` の略。Windowsでは `py -3` も可。CLIはその場でGitHubを読み書きする。作業情報をファイルへ書き出さない。
+`PF` は対象リポジトリのルートで実行する `python3 "<SKILL_DIR>/scripts/pr.py" --repo OWNER/REPO` の略。`<SKILL_DIR>` はこの文書の親フォルダ `references` の1階層上の絶対パスに置き換える。Windowsでは `py -3` も可。CLIはその場でGitHubを読み書きする。作業情報をファイルへ書き出さない。
 
 ## 事前確認
 
 - 本人が指定したリポジトリと `git remote get-url origin`、push先、`gh auth status --hostname github.com` の許可済みアカウントを照合する。全セッションで同じアカウントを使う。認証情報を表示・複製しない。GitHub.com上の同じリポジトリ内のPRに限定する。
 - 本人の公式クライアントのサブスクリプションを使う。従量課金API、外部の推論プロバイダ、追加クレジットに切り替えない。プラン・追加課金設定が不明なら起動前に確認。上限到達や認証切れでは作業を保全してホストへ返す。
-- setup時だけ `PF setup` で不足ラベルを追加する。対象の既存CI、プレビュー、マージ規則は変更しない。Draft中にpushでCIが走る設定や、静的CIが存在しない場合は、運用を開始する前に導入先の設定が必要だと伝える。CIは既存のReady時の静的検査、または同梱の任意テンプレートを使う。
+- setup時だけ `PF setup` で不足ラベルを追加する。対象の既存CI、プレビュー、マージ規則は変更しない。Draft中にpushでCIが走る設定や、静的CIが存在しない場合は、運用を開始する前に導入先の設定が必要だと伝える。CIは既存のReady時の静的検査、または[リポジトリの任意テンプレート](https://github.com/aganesy/PR-Factory/tree/main/examples)を使う。
 - start時に `PF start` の出力、稼働中のホストの子、本人が指定した開発範囲と終了条件を照合する。複数の起動元で同じ5枠を作らない。追加依頼は別セッションのrequestを使う。終了条件の指定がなければ停止の指示、ホスト終了または利用上限まで。許可範囲外は実行しない。
 
 ## request

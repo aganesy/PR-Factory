@@ -1,0 +1,103 @@
+"""Offline checks for both catalogs, direct installs and generated archives."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import install
+from tools import package
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+class Distribution(unittest.TestCase):
+    def test_both_catalogs_point_to_one_plugin(self):
+        version = package.check()
+        cc = read(ROOT / ".claude-plugin/marketplace.json")
+        cx = read(ROOT / ".agents/plugins/marketplace.json")
+        self.assertEqual(cc["name"], cx["name"])
+        for catalog, source in [(cc, cc["plugins"][0]["source"]),
+                                (cx, cx["plugins"][0]["source"]["path"])]:
+            self.assertEqual((ROOT / source).resolve(), package.PLUGIN)
+            self.assertEqual([x["name"] for x in catalog["plugins"]], ["pr-factory"])
+        for path in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "plugin.json"):
+            self.assertEqual(read(package.PLUGIN / path)["version"], version)
+        self.assertEqual(read(ROOT / "skills.sh.json")["paths"], ["./plugins/pr-factory/skills"])
+        self.assertEqual(list(package.PLUGIN.rglob("SKILL.md")), [package.SKILL / "SKILL.md"])
+
+    def test_reproducible_archives_can_run_outside_the_checkout(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            first = package.build(tmp / "one")
+            second = package.build(tmp / "two")
+            for a, b in zip(first, second, strict=True):
+                self.assertEqual(a.read_bytes(), b.read_bytes())
+                dest = tmp / a.stem
+                with ZipFile(a) as archive:
+                    self.assertIsNone(archive.testzip())
+                    for name in archive.namelist():
+                        self.assertFalse(Path(name).is_absolute())
+                        self.assertNotIn("..", Path(name).parts)
+                        self.assertNotIn("__pycache__", name)
+                        self.assertFalse(name.startswith(("tests/", "examples/", ".git/")))
+                    archive.extractall(dest)
+                if "portable" in a.name:
+                    self.assertTrue((dest / "plugin.json").is_file())
+                    self.assertFalse((dest / ".claude-plugin").exists())
+                if "claude" in a.name:
+                    self.assertTrue((dest / ".claude-plugin/plugin.json").is_file())
+                    self.assertTrue((dest / "commands/start.md").is_file())
+                skill, = dest.rglob("SKILL.md")
+                for rel in package.SKILL_FILES:
+                    self.assertTrue((skill.parent / rel).is_file())
+                cmd = [sys.executable, str(skill.parent / "scripts/pr.py"), "--help"]
+                result = subprocess.check_output(cmd, cwd=tmp, text=True)
+                self.assertIn("handoff", result)
+
+    def test_project_install_is_self_contained(self):
+        with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
+            project = Path(td) / "test checkout"
+            subprocess.run(["git", "init", "-q", str(project)], check=True)
+            install.install(project, dry_run=True)
+            self.assertFalse((project / ".agents").exists())
+            install.install(project, route=False)
+            self.assertFalse((project / "AGENTS.md").exists())
+            self.assertFalse((project / ".pr-factory").exists())
+            for host in (".agents", ".claude"):
+                dest = project / host / "skills/pr-factory"
+                for rel in package.SKILL_FILES:
+                    self.assertEqual((dest / rel).read_bytes(), (package.SKILL / rel).read_bytes())
+            script = project / ".agents/skills/pr-factory/scripts/route.py"
+            doc = project / "AGENTS.md"
+            doc.write_bytes(b"Keep me\r\n")
+            for flag in (["--dry-run"], [], []):
+                subprocess.run([sys.executable, str(script), *flag], cwd=project,
+                               stdout=subprocess.PIPE, check=True)
+                if flag:
+                    self.assertEqual(doc.read_bytes(), b"Keep me\r\n")
+            self.assertTrue(doc.read_bytes().startswith(b"Keep me\r\n"))
+            self.assertEqual(doc.read_text().count("<!-- pr-factory:route:"), 1)
+            self.assertTrue((project / "CLAUDE.md").exists())
+            self.assertFalse(install.install(project))
+
+    def test_changed_instructions_fail_before_copying(self):
+        with tempfile.TemporaryDirectory() as td:
+            project = Path(td)
+            subprocess.run(["git", "init", "-q", str(project)], check=True)
+            (project / "AGENTS.md").write_text("<!-- pr-factory:route:v1 -->\nlocal edits")
+            with self.assertRaises(ValueError):
+                install.install(project, upgrade=True)
+            self.assertFalse((project / ".claude").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

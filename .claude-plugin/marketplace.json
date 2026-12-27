@@ -1,0 +1,17 @@
+{
+  "name": "aganesy",
+  "owner": {
+    "name": "aganesy",
+    "url": "https://github.com/aganesy"
+  },
+  "description": "Coordinate up to five coding sessions through small GitHub draft pull requests, from intake to asynchronous review and verification.",
+  "plugins": [
+    {
+      "name": "pr-factory",
+      "source": "./plugins/pr-factory",
+      "description": "Coordinate up to five coding sessions through small GitHub draft pull requests, from intake to asynchronous review and verification.",
+      "category": "development",
+      "version": "0.2.0"
+    }
+  ]
+}

@@ -31,6 +31,7 @@ KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
 SHA = re.compile(r"[0-9a-f]{40,64}")
 HEADER = re.compile(r"^<!-- pr-factory:v1 deps=([0-9,]*) -->\r?\n")
 WORKFLOW = "pr-factory-static.yml"
+SKILL_DIR = Path(__file__).resolve().parent.parent
 
 
 class Error(Exception):
@@ -358,7 +359,15 @@ class Factory:
         branch = p["head"]["ref"]
         root = Path(git("rev-parse", "--show-toplevel")).resolve()
         folder = root / ".pr-factory" / "worktrees" / f"{n}-{sha[:12]}"
-        check(folder.resolve().is_relative_to(root), "unsafe worktree path")
+        check(folder.resolve() == folder, "unsafe worktree path")
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        # Marketplace installations do not place support files in the project.
+        # Ignore only the disposable checkout directory, preserving existing rules.
+        try:
+            with (folder.parent / ".gitignore").open("x", encoding="utf-8") as out:
+                out.write("*\n")
+        except FileExistsError:
+            pass
         git("fetch", "--no-tags", "--no-write-fetch-head", "origin", "refs/heads/" + branch)
         git("worktree", "add", "--detach", str(folder), sha)
         self.guard(n, s, sha, True)
@@ -540,9 +549,15 @@ def main(a):
     if cmd == "start":
         missing = set(LABELS) - {x["name"] for x in f.pages("/labels")}
         check(not missing, f"run setup; missing {sorted(missing)}")
+        guide = SKILL_DIR / "references" / "worker.md"
+        helper = SKILL_DIR / "scripts" / "pr.py"
+        check(guide.is_file() and helper.is_file(), "missing installed worker resources")
+        target = git("rev-parse", "--show-toplevel")
         return dict(repo=f.repo, actor=f.me, base=f.base,
-                    prompts=[f"PR-Factory worker {s} for {f.repo}. Read .pr-factory/worker.md. "
-                             f"Use slot {s} only. Do not spawn children." for s in SLOTS],
+                    prompts=[f"PR-Factory worker {s} for {f.repo}. Use slot {s} only. "
+                             f"Work in {target!r}. Read {str(guide)!r}. "
+                             f"Run the installed helper {str(helper)!r} from the target checkout. "
+                             "Do not spawn children." for s in SLOTS],
                     in_progress=[summary(p) for p in f.opens() if WORK in tags(p)])
     if cmd == "status":
         return [summary(p) for p in f.opens()]
