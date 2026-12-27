@@ -253,6 +253,7 @@ class Repository(unittest.TestCase):
     def test_questions_and_dependencies(self):
         self.f.draft(spec(1, question="Which tab?"))
         self.f.draft(spec(2, depends=[1]))
+        self.assertEqual(self.hub.pulls[2]["body"].splitlines()[0], "<!-- pr-factory deps=1 -->")
         other = pf.Factory(REPO)
         self.assertEqual("idle", other.next(1, 0)["action"])
         self.assertEqual("idle", other.next(2, 0)["action"])

@@ -29,7 +29,7 @@ class Distribution(unittest.TestCase):
                                 (cx, cx["plugins"][0]["source"]["path"])]:
             self.assertEqual((ROOT / source).resolve(), package.PLUGIN)
             self.assertEqual([x["name"] for x in catalog["plugins"]], ["pr-factory"])
-        for path in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "plugin.json"):
+        for path in (".claude-plugin/plugin.json", "plugin.json"):
             self.assertEqual(read(package.PLUGIN / path)["version"], version)
         self.assertEqual(read(ROOT / "skills.sh.json")["paths"], ["./plugins/pr-factory/skills"])
         self.assertEqual(list(package.PLUGIN.rglob("SKILL.md")), [package.SKILL / "SKILL.md"])
@@ -85,7 +85,7 @@ class Distribution(unittest.TestCase):
                 if flag:
                     self.assertEqual(doc.read_bytes(), b"Keep me\r\n")
             self.assertTrue(doc.read_bytes().startswith(b"Keep me\r\n"))
-            self.assertEqual(doc.read_text().count("<!-- pr-factory:route:"), 1)
+            self.assertEqual(doc.read_text().count("<!-- pr-factory:route -->"), 1)
             self.assertTrue((project / "CLAUDE.md").exists())
             self.assertFalse(install.install(project))
 
@@ -93,10 +93,26 @@ class Distribution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             project = Path(td)
             subprocess.run(["git", "init", "-q", str(project)], check=True)
-            (project / "AGENTS.md").write_text("<!-- pr-factory:route:v1 -->\nlocal edits")
-            with self.assertRaises(ValueError):
-                install.install(project, upgrade=True)
+            doc = project / "AGENTS.md"
+            content = "<!-- pr-factory:route -->\nlocal edits\n<!-- /pr-factory:route -->\n"
+            doc.write_text(content)
+            with self.assertRaisesRegex(ValueError, "AGENTS.md"):
+                install.install(project)
+            self.assertEqual(doc.read_text(), content)
             self.assertFalse((project / ".claude").exists())
+
+    def test_differing_skill_is_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as td:
+            project = Path(td)
+            subprocess.run(["git", "init", "-q", str(project)], check=True)
+            entry = project / ".agents/skills/pr-factory/SKILL.md"
+            entry.parent.mkdir(parents=True)
+            entry.write_text("my skill")
+            with self.assertRaisesRegex(ValueError, "SKILL.md"):
+                install.install(project)
+            self.assertEqual(entry.read_text(), "my skill")
+            self.assertFalse((project / ".claude").exists())
+            self.assertFalse((project / "AGENTS.md").exists())
 
 
 if __name__ == "__main__":

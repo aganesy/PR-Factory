@@ -1,4 +1,4 @@
-# PR-Factory の配布と更新
+# PR-Factory の配布と検証
 
 ## 配布単位
 
@@ -18,7 +18,7 @@
 
 共通のSkillからClaude CodeのAgentとCodexのサブエージェントを使い分けます。起動時に子へ渡す作業手順とスクリプトの絶対パスは、インストール先のファイルから算出します。対象プロジェクトの同名ファイルは読み込みません。
 
-## 直接導入と更新
+## 直接導入
 
 公開カタログを経由せずに両ホストのプロジェクトSkillとして配置する場合は、次の手順を使います。
 
@@ -30,15 +30,11 @@ python3 PR-Factory/install.py /path/to/project
 
 Windowsでは `python3` を `py -3` に置き換えられます。インストーラーは `.agents/skills/pr-factory/` と `.claude/skills/pr-factory/` に必要なファイルをコピーします。`--no-route` を指定すると `AGENTS.md` と `CLAUDE.md` は変更しません。
 
-### 初期版の利用者
+導入先に同じ内容のファイルがあればそのまま使います。SkillのファイルやPR-Factoryの指示ブロックに差分がある場合は、どのファイルにも書き込まずに終了します。
 
-自律セッションを停止し、未送信の変更を保全します。従来のプロジェクト内配置を続ける場合、`--upgrade --dry-run` で差分を確認した後、`--upgrade` で移行します。初期版の未変更の入口と指示ブロックだけが置換対象です。競合があれば書き込み前に終了します。旧 `.pr-factory/` は削除しません。特に `.pr-factory/worktrees/` には未完了の作業が残ることがあります。
+## パッケージの生成と検証
 
-プラグイン版へ切り替える場合は、既存のプロジェクトSkillと旧指示ブロックを確認し、退避してから、[マーケット経由で導入](../README.md#導入方法)してください。通常の依頼も受付に誘導するときだけ `route` を使います。
-
-## バージョン管理と検証
-
-プラグインの版を変更するときは [plugin.json](../plugins/pr-factory/plugin.json) を編集します。共通マニフェストからClaude Code、Codexの互換マニフェストと各カタログを生成します。コマンドの一覧は [tools/package.py](../tools/package.py) の `COMMANDS` で管理します。
+Codexは共通の [plugin.json](../plugins/pr-factory/plugin.json) を読み込みます。[tools/package.py](../tools/package.py) はこの定義からClaude Code用のマニフェストと両ホストのカタログを生成します。Claude Code用のコマンドは同じスクリプトの `COMMANDS` で管理します。
 
 ```bash
 python3 tools/package.py --sync

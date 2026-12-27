@@ -4,8 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-MARK = "<!-- pr-factory:route:v2 -->"
-OLD = "<!-- pr-factory:route:v1 -->"
+MARK = "<!-- pr-factory:route -->"
 END = "<!-- /pr-factory:route -->"
 
 
@@ -25,9 +24,9 @@ def safe(root, relative):
     return target
 
 
-def changes_for(root, upgrade=False):
+def changes_for(root):
     changes = {}
-    for doc, prefix in (("AGENTS.md", "$"), ("CLAUDE.md", "/")):
+    for doc in ("AGENTS.md", "CLAUDE.md"):
         path = safe(root, doc)
         existing = path.read_bytes() if path.exists() else b""
         newline = b"\r\n" if b"\r\n" in existing else b"\n"
@@ -38,21 +37,11 @@ def changes_for(root, upgrade=False):
                  "Assigned workers follow the installed worker guide instead. Questions "
                  "and read-only tasks never authorize publishing.\n"
                  f"{END}\n").encode().replace(b"\n", newline)
-        if block in existing:
-            continue
-        legacy = (f"{OLD}\n## PR-Factory\n\n"
-                  f"For new development requests, use {prefix}pr-factory request and read "
-                  ".pr-factory/operations.md before editing. Split agreed changes into "
-                  "small GitHub Draft PRs. Do not start workers for intake. "
-                  "Assigned PR-Factory workers follow .pr-factory/worker.md instead. "
-                  "Questions and read-only work do not publish anything.\n"
-                  f"{END}\n").encode().replace(b"\n", newline)
-        if upgrade and existing.count(legacy) == 1:
-            changes[path] = existing.replace(legacy, block, 1)
-        elif b"<!-- pr-factory:route:" in existing:
-            raise ValueError(f"existing routing in {doc}; inspect it or migrate an unmodified v1 block")
-        else:
-            changes[path] = existing + (newline * 2 if existing else b"") + block
+        if MARK.encode() in existing or END.encode() in existing:
+            if block in existing and existing.count(MARK.encode()) == existing.count(END.encode()) == 1:
+                continue
+            raise ValueError(f"inspect modified or duplicate PR-Factory instructions in {doc}")
+        changes[path] = existing + (newline * 2 if existing else b"") + block
     return changes
 
 

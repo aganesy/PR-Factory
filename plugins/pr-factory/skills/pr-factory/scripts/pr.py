@@ -29,7 +29,7 @@ LABELS = {
 PREFIX = "pr-factory/"
 KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
 SHA = re.compile(r"[0-9a-f]{40,64}")
-HEADER = re.compile(r"^<!-- pr-factory:v1 deps=([0-9,]*) -->\r?\n")
+HEADER = re.compile(r"^<!-- pr-factory deps=([0-9,]*) -->\r?\n")
 WORKFLOW = "pr-factory-static.yml"
 SKILL_DIR = Path(__file__).resolve().parent.parent
 
@@ -269,7 +269,7 @@ class Factory:
             for dep in depends:
                 self.api(f"/pulls/{dep}")
             self.seed(branch, key)
-            body = (f"<!-- pr-factory:v1 deps={','.join(map(str, depends))} -->\n"
+            body = (f"<!-- pr-factory deps={','.join(map(str, depends))} -->\n"
                     f"## 目的\n\n{goal}\n\n## 完了条件\n\n{done}\n")
             if depends:
                 body += "\n先行PR " + ", ".join(f"#{n}" for n in depends) + "\n"

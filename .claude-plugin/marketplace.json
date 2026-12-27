@@ -11,7 +11,7 @@
       "source": "./plugins/pr-factory",
       "description": "Coordinate up to five coding sessions through small GitHub draft pull requests, from intake to asynchronous review and verification.",
       "category": "development",
-      "version": "0.2.0"
+      "version": "0.1.0"
     }
   ]
 }

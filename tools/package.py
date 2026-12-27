@@ -74,8 +74,6 @@ def generated():
         ROOT / "skills.sh.json": encoded({"$schema": "https://skills.sh/schemas/skills.sh.schema.json",
                                           "paths": [RELATIVE + "/skills"]}),
         PLUGIN / ".claude-plugin/plugin.json": encoded(dict(identity, icon=interface["logo"])),
-        PLUGIN / ".codex-plugin/plugin.json": encoded(dict(
-            identity, skills="./skills/", interface=interface)),
         PLUGIN / "LICENSE": license_text,
         SKILL / "LICENSE": license_text,
     }
@@ -100,10 +98,10 @@ def check():
     for p, content in generated().items():
         require(p.is_file() and p.read_bytes().replace(b"\r\n", b"\n") == content,
                 f"out of sync: {p.relative_to(ROOT)} (run tools/package.py --sync)")
-    for rel in set(PORTABLE + CLAUDE):
+    expected = set(PORTABLE + CLAUDE)
+    for rel in expected:
         path = PLUGIN / rel
         require(path.is_file() and path.resolve() == path, f"missing or linked: {rel}")
-    expected = set(CLAUDE + PORTABLE) | {".codex-plugin/plugin.json"}
     for path in PLUGIN.rglob("*"):
         if path.is_file() and "__pycache__" not in path.parts:
             require(path.relative_to(PLUGIN).as_posix() in expected, f"unpackaged: {path}")
