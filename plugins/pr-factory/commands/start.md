@@ -1,5 +1,5 @@
 ---
-description: Start continuous repository discovery, draft PRs and implementation with up to five workers
+description: Start up to five workers for continuous discovery, implementation and merging without asking
 disable-model-invocation: true
 ---
 

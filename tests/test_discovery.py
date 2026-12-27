@@ -172,11 +172,13 @@ class Discovery(unittest.TestCase):
     def test_held_proposal_does_not_stop_other_investigations(self):
         with fixture() as (f, hub):
             b = f.next(2)
-            p = f.propose(2, 0, b["sha"], suggestion(1, question="Change policy?"))
-            self.assertIn(pf.ASK, p["labels"])
+            cli("draft", payload=t.spec(1, question="Change policy?"))
+            self.assertIn(pf.ASK, pf.tags(hub.get(1)))
+            for s in pf.SLOTS:
+                self.assertEqual(f.next(s)["action"], "discover")
             self.assertEqual(f.next(2, b["next_round"])["area"], "delivery")
             f.answer(1, "Keep current policy")
-            self.assertEqual(f.next(p["slot"])["action"], "implement")
+            self.assertEqual(f.next(1)["action"], "implement")
 
 
 class PackagedStart(unittest.TestCase):

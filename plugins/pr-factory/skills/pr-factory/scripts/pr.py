@@ -26,6 +26,7 @@ VERIFY = "verify:pending"
 DEP = "dependency:pending"
 WATCH = "review:watch"
 DISPATCH = "ci:dispatch"
+STATIC = "pr-factory/static"
 LABELS = {
     MARK: "116329", WORK: "0969da", ASK: "fbca04", BLOCK: "b60205",
     DEP: "d4c5f9", WATCH: "bfdadc", DISPATCH: "5319e7",
@@ -307,6 +308,12 @@ def order(p):
     return priority(p), auto, p["number"]
 
 
+def undecided(p):
+    """An autonomous Draft never waits for the user. A question left by intake may."""
+    return (p["draft"] and slot(p) and priority(p) is not None and ASK in tags(p)
+            and not tags(p) & {BLOCK, WORK} and order(p)[1])
+
+
 def busy(prs):
     return {slot(p) for p in prs if p["draft"] and WORK in tags(p)}
 
@@ -327,6 +334,9 @@ def plan(prs, s, active=SLOTS):
     if s in occupied:
         owned = [p for p in prs if p["draft"] and slot(p) == s and WORK in tags(p)]
         return dict(action="recover", drafts=[summary(p) for p in owned])
+    held = sorted((p for p in prs if undecided(p) and delegate(p, active) == s), key=order)
+    if held:
+        return dict(action="decide", **summary(held[0]))
     available = [i for i in active if i not in occupied]
     queue = sorted((p for p in prs if draft_job(p)), key=order)
     assigned = {}
@@ -547,11 +557,14 @@ class Factory:
     def propose(self, s, step, sha, spec):
         check(s in self.active, "slot is not active")
         check(isinstance(spec, dict) and "event" not in spec, "expected a discovery finding")
+        check("question" not in spec,
+              "autonomous work never waits for an answer; take the recommended option and record it in decision")
         check(isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha),
               "expected a full commit SHA")
         source = dict(area=discovery.focus(s, step)[0], sha=sha,
                       evidence=require_text(spec.get("evidence"), "evidence", 3000),
-                      impact=require_text(spec.get("impact"), "impact", 1000))
+                      impact=require_text(spec.get("impact"), "impact", 1000),
+                      decision=require_text(spec["decision"], "decision", 3000) if "decision" in spec else "")
         return self.draft(spec, source)
 
     def draft(self, spec, source=None):
@@ -607,6 +620,8 @@ class Factory:
             if source:
                 body += (f"\n## Discovery evidence\n\n{source['area']} at `{source['sha']}`\n\n"
                          f"{source['evidence']}\n\n## Impact\n\n{source['impact']}\n")
+                if source["decision"]:
+                    body += f"\n## Decision\n\n{source['decision']}\n"
             if event:
                 body += f"\n<!-- pr-factory event {event} -->\n"
             if previous:
@@ -670,6 +685,105 @@ class Factory:
         self.labels(n, remove=[ASK])
         return dict(answer=url, **summary(self.get(n)))
 
+    def decide(self, n, text):
+        p = self.get(n)
+        check(p["state"] == "open" and undecided(p), "no autonomous decision is open on this PR")
+        url = self.comment(n, "Decision\n\n" + require_text(text, "decision"))
+        self.labels(n, remove=[ASK])
+        return dict(decision=url, **summary(self.get(n)))
+
+    def gate(self, p):
+        """Judge the CI evidence for the exact head since the latest Ready event."""
+        n, sha = p["number"], head(p)
+        def result(ci, *names):
+            return dict(ci=ci, checks=sorted(set(names)), **summary(p))
+        ready = [x for x in self.pages(f"/issues/{n}/events") if x["event"] == "ready_for_review"]
+        if not ready:
+            return result("pending", "Ready event")
+        since = monitor.epoch(ready[-1]["created_at"])
+        failed, waiting, passed = [], [], []
+        def judge(name, status, conclusion):
+            if status != "completed":
+                waiting.append(name)
+            elif conclusion not in ("success", "skipped", "neutral"):
+                failed.append(name)
+        def collection(path, key, **filters):
+            for page in range(1, 11):
+                query = urlencode(dict(filters, page=page, per_page=100))
+                batch = self.api(f"{path}?{query}")[key]
+                yield from batch
+                if len(batch) < 100:
+                    return
+            raise Error("too many checks; inspect this PR")
+        # Runs, unlike their jobs, exist before every job has been scheduled.
+        # Job names repeat across workflows, so compare runs of one workflow.
+        latest = {}
+        for run in collection("/actions/runs", "workflow_runs", head_sha=sha):
+            key = run["workflow_id"], run["event"]
+            if key not in latest or run["id"] > latest[key]["id"]:
+                latest[key] = run
+        for run in latest.values():
+            judge(run["name"], run["status"], run["conclusion"])
+            # Only these events run project CI. A skipped or older run proves nothing.
+            if (run["conclusion"] == "success" and run["event"] in ("pull_request", "push")
+                    and monitor.epoch(run["created_at"]) >= since):
+                passed.append(run["name"])
+        latest = {}
+        for item in collection(f"/commits/{sha}/check-runs", "check_runs"):
+            key = item["app"]["slug"], item["name"]
+            if key[0] != "github-actions" and (key not in latest or item["id"] > latest[key]["id"]):
+                latest[key] = item
+        for item in latest.values():
+            judge(item["name"], item["status"], item["conclusion"])
+        static = False
+        for item in collection(f"/commits/{sha}/status", "statuses"):
+            pending = item["state"] == "pending"
+            judge(item["context"], "pending" if pending else "completed", item["state"])
+            if item["context"] == STATIC and item["state"] == "success":
+                static = True
+                if monitor.epoch(item["updated_at"]) >= since:
+                    passed.append(STATIC)
+        if failed:
+            return result("failed", *failed)
+        # GitHub creates the runs of a Ready event with a delay.
+        if waiting or time.time() - since < 60 or DISPATCH in tags(p) and not static:
+            return result("pending", *waiting)
+        return result("green", *passed) if passed else result("no CI evidence")
+
+    def mergeable(self, p):
+        p = self.get(p["number"])
+        if p["state"] != "open" or p["draft"]:
+            return None
+        verdict = self.gate(p)
+        if verdict["ci"] == "green":
+            if p.get("mergeable") is False:
+                verdict["ci"] = "conflict"
+            elif p.get("mergeable") is None:
+                verdict["ci"] = "pending"
+            elif p.get("mergeable_state") in ("blocked", "behind"):
+                verdict["ci"] = "held by branch rules"
+        return verdict
+
+    def merge(self, n, s, sha, method=None):
+        p = self.get(n)
+        check(head(p) == sha and not p["draft"] and delegate(p, self.active) == s,
+              "expected your assigned Ready PR at this head")
+        if p.get("merged_at"):
+            return dict(merged=True, **summary(p))
+        check(p["state"] == "open" and not tags(p) & {BLOCK, ASK, WORK}, "PR is closed or on hold")
+        verdict = self.mergeable(p)
+        check(verdict and verdict["sha"] == sha and verdict["ci"] == "green",
+              "not mergeable: " + (verdict or {"ci": "PR changed"})["ci"])
+        info = self.api("")
+        allowed = [m for m, key in (("squash", "allow_squash_merge"), ("merge", "allow_merge_commit"),
+                                    ("rebase", "allow_rebase_merge")) if info.get(key, True)]
+        method = method or allowed[0]
+        check(method in allowed, "repository does not allow this merge method")
+        # GitHub rejects the request if the head has moved since the checks.
+        answer = self.api(f"/pulls/{n}/merge", "PUT", dict(sha=sha, merge_method=method))
+        check(answer.get("merged"), "merge not confirmed; reconcile the PR")
+        return dict(merged=True, commit=answer["sha"], **summary(self.get(n)))
+
     def dependency_snapshot(self, prs):
         result = {p["number"]: False for p in prs}
         missing = sorted({n for p in prs if p["draft"] and not tags(p) & {WORK, BLOCK, ASK}
@@ -724,18 +838,28 @@ class Factory:
                 continue
             prs[i] = dict(p, labels=p["labels"] + [{"name": DEP}])
         prs.extend(self.pending(s))
-        notices = []
+        notices, green = [], None
         for i, p in enumerate(prs):
             if not p["draft"] and slot(p) and delegate(p, self.active) == s:
                 try:
-                    prs[i], warning = self.reconcile(p)
+                    p, warning = self.reconcile(p)
+                    prs[i] = p
+                    # Standard CI merges by itself where the variable allows it.
+                    # Otherwise the owner merges once the checks have passed.
+                    if (p["state"] == "open" and not p["draft"] and not tags(p) & {BLOCK, ASK, WORK}
+                            and (DISPATCH not in tags(p) or warning and warning["ci"] == "check merge")):
+                        warning = self.mergeable(p)
+                        if warning and warning["ci"] == "green":
+                            green, warning = green or warning, None
+                        elif warning and warning["ci"] == "pending":
+                            warning = None
                     if warning:
                         notices.append(warning)
                 except RateLimited:
                     raise
                 except (Error, OSError, subprocess.TimeoutExpired) as exc:
                     notices.append(dict(number=p["number"], error=str(exc)[:300]))
-        job = plan(prs, s, self.active)
+        job = dict(green, action="merge") if green else plan(prs, s, self.active)
         if job["action"] == "discover":
             sha = self.api("/commits/" + quote(self.base, safe=""))["sha"]
             try:
@@ -1045,10 +1169,10 @@ def args():
     cli.add_argument("--repo", help="pin operations to the detected GitHub repository")
     sub = cli.add_subparsers(required=True, dest="cmd")
     for name in ("target", "setup", "status", "start", "draft", "answer", "next", "explore", "propose", "claim",
-                 "checkout", "handoff", "ready", "dispatch", "review", "verify",
+                 "checkout", "handoff", "ready", "merge", "decide", "dispatch", "review", "verify",
                  "rework", "scan", "show", "context", "feedback", "seen", "reconcile", "block", "unblock"):
         cmd = sub.add_parser(name)
-        if name in ("next", "propose", "claim", "handoff", "review", "verify", "ready", "rework"):
+        if name in ("next", "propose", "claim", "handoff", "review", "verify", "ready", "merge", "rework"):
             cmd.add_argument("--active", type=active_slots, default=SLOTS)
         if name == "setup":
             mode = cmd.add_mutually_exclusive_group()
@@ -1091,7 +1215,7 @@ def args():
                 cmd.add_argument("--sha", required=True, help="pinned default branch commit")
             continue
         cmd.add_argument("number", type=int)
-        if name in ("answer", "show", "context", "reconcile", "block", "unblock"):
+        if name in ("answer", "decide", "show", "context", "reconcile", "block", "unblock"):
             continue
         if name != "dispatch":
             cmd.add_argument("slot", type=int, choices=SLOTS)
@@ -1099,6 +1223,9 @@ def args():
         if name == "handoff":
             cmd.add_argument("to", type=int, choices=SLOTS)
             cmd.add_argument("--stopped", action="store_true")
+        if name == "merge":
+            cmd.add_argument("--method", choices=("squash", "merge", "rebase"),
+                             help="project's merge method; defaults to the first one the repository allows")
         if name == "ready":
             cmd.add_argument("folder")
             cmd.add_argument("--dispatch", action="store_true")
@@ -1155,7 +1282,8 @@ def main(a):
                              f"Acknowledge and begin read-only {discovery.focus(s, 0)[0]} discovery now "
                              f"with PF explore {s} --sha {current} --round 0. "
                              "After roster confirmation, loop through PF next, evidence-backed PF propose, "
-                             "implementation and review. Keep investigating across the repository even with "
+                             "implementation, review and PF merge. Never ask the user, request approval or "
+                             "wait for a decision. Take the recommended option and record it. Keep investigating across the repository even with "
                              "no requests. Never wait for a task or return just because the queue is empty. "
                              f"Work in {target!r}. Use {mode}. Read {str(guide)!r}. "
                              f"Run the installed helper {str(helper)!r} from the target checkout. "
@@ -1187,11 +1315,15 @@ def main(a):
         return f.hold(n, cmd == "unblock", sys.stdin.read())
     if cmd == "answer":
         return f.answer(n, sys.stdin.read())
+    if cmd == "decide":
+        return f.decide(n, sys.stdin.read())
     if cmd == "dispatch":
         return f.dispatch(n, a.sha)
     params = n, a.slot, a.sha
     if cmd in ("claim", "checkout", "rework"):
         return getattr(f, cmd)(*params)
+    if cmd == "merge":
+        return f.merge(*params, a.method)
     if cmd == "handoff":
         return f.handoff(*params, a.to, sys.stdin.read(), a.stopped)
     if cmd == "ready":

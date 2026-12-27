@@ -61,7 +61,7 @@ Start at the root of your target clone. PR-Factory detects the repository from `
 | Audit CI/CD and prepare a setup PR | `/pr-factory:setup` | `$pr-factory:pr-factory setup` |
 | Start continuous discovery and implementation | `/pr-factory:start` | `$pr-factory:pr-factory start` |
 | Add a request in the launcher or another session | `/pr-factory:request Restore unsent drafts` | `$pr-factory:pr-factory request Restore unsent drafts` |
-| Answer an open question | `/pr-factory:answer 42 Same tab only` | `$pr-factory:pr-factory answer 42 Same tab only` |
+| Answer a question left open during intake | `/pr-factory:answer 42 Same tab only` | `$pr-factory:pr-factory answer 42 Same tab only` |
 | Check progress | `/pr-factory:status` | `$pr-factory:pr-factory status` |
 | Stop from the launcher | `/pr-factory:stop` | `$pr-factory:pr-factory stop` |
 | Opt in to routing ordinary requests | `/pr-factory:route` | `$pr-factory:pr-factory route` |
@@ -70,7 +70,7 @@ In Codex, use `$` to select the installed skill. For a standalone installation, 
 
 Installing the plugin leaves project instructions unchanged. Use `request` to invoke intake explicitly. The optional `route` operation previews the target paths and appends an intake block to `AGENTS.md` and `CLAUDE.md`. Setup cannot publish changes to either file.
 
-**Start needs no task, argument or existing PR.** It authorizes repository-wide investigation and ongoing Draft creation, implementation and review within the project's rules. Give specific instructions through `request`. Use `stop` in the launcher to end the run. Continuous analysis consumes subscription quota even when there are no incoming requests.
+**Start needs no task, argument or existing PR, and the run asks for nothing.** It authorizes repository-wide investigation and ongoing Draft creation, implementation, review and merging until you stop it. Workers take the option they recommend, record it on the PR and continue. `request` is your only point of intervention. Use `stop` in the launcher to end the run. Continuous analysis consumes subscription quota even when there are no incoming requests.
 
 Keep one launcher open per repository. It uses native child IDs and acknowledgements to confirm the active roster and replaces only confirmed vacancies. Other conversations can submit requests. Five workers require capacity for five children in addition to the launcher. Host limits, permissions and subscription usage determine actual concurrency and duration.
 
@@ -91,7 +91,7 @@ The [setup guide](plugins/pr-factory/skills/pr-factory/references/setup.md) and 
 
 Place templates under `.github/workflows/`. Scripts must prepare dependencies and exit nonzero on failure. In existing CD, call the full suite via `workflow_call`, require success and publish the tested candidate and artifacts. Projects without CD get reusable and manual validation.
 
-Standard auto-merge requires squash merging, sufficient token permissions and the Actions variable `PR_FACTORY_AUTO_MERGE=true`. The required status is `pr-factory/static`. Organization rules, production approvals, external services and spending limits remain under the owner's control. Record unresolved settings on the setup PR.
+Optional workflow auto-merge requires squash merging, sufficient token permissions and the Actions variable `PR_FACTORY_AUTO_MERGE=true`. Without it the workers merge. The required status is `pr-factory/static`. Organization rules, production approvals, external services and spending limits remain under the owner's control. Record unresolved settings on the setup PR.
 
 **Cost example.** For a private repository with standard GitHub-hosted Linux runners, assume 100 Ready transitions a day and each job taking at most a minute. Two static jobs per transition use 6,000 minutes over 30 days. The 23 hourly runs and one daily run add 720 minutes. This 6,720-minute estimate assumes [per-job rounding](https://docs.github.com/en/billing/reference/actions-runner-pricing). Add longer tests, retries, CD, existing CI and external services when budgeting.
 
@@ -104,8 +104,9 @@ Standard auto-merge requires squash merging, sufficient token permissions and th
 5. **Fix forward.** Open a new Draft per independent defect or finding. Prioritize serious failures and verify the original conditions after the fix merges. Reverts are exceptional.
 6. **Write extensive tests.** Cover normal use, boundaries, failures and interactions. Run focused checks locally and broad suites on a schedule and before release.
 7. **Keep work records on GitHub PRs.** Record intent, ownership, progress, remaining work and evidence where every worker can find them.
-8. **Keep finding meaningful work.** Workers investigate on startup, while implementing and whenever the queue has no runnable work. Every proposal needs evidence, impact and acceptance criteria.
-9. **Examine important work daily.** The 100-PR figure is a capacity target. Reserve time for critical workflows, design risks, test effectiveness and aging high-priority work.
+8. **Decide without asking.** Launch is the approval. Workers choose the recommended option, record the reason and correct mistakes with new PRs.
+9. **Keep finding meaningful work.** Workers investigate on startup, while implementing and whenever the queue has no runnable work. Every proposal needs evidence, impact and acceptance criteria.
+10. **Examine important work daily.** The 100-PR figure is a capacity target. Reserve time for critical workflows, design risks, test effectiveness and aging high-priority work.
 
 ## From request to release
 
@@ -119,7 +120,7 @@ flowchart TD
     D --> E["Static CI"]
     D --> F["Independent review"]
     D -->|Worker selects again| A
-    E -->|Pass| G["Merge into main"]
+    E -->|Pass| G["Worker or CI merges into main"]
     E -->|Fail| C
     G --> H["Hourly and daily tests"]
     F -->|Finding| I["Open a fix Draft"]
@@ -170,7 +171,7 @@ Up to five autonomous sessions share implementation, fixes, review and investiga
 | `slot:1` through `slot:5` | Exactly one assigned implementation slot per PR |
 | `P0`, `P1`, `P2`, `P3` | Exactly one priority, from urgent through important and routine to minor |
 | Draft, Ready, Merged | Implementation, locally verified change and integrated work |
-| `working`, `needs-input`, `dependency:pending`, `blocked` | Active work, unanswered question, prerequisite or manual hold |
+| `working`, `needs-input`, `dependency:pending`, `blocked` | Active work, question held by the user during intake, prerequisite or hold |
 | `review:pending`, `verify:pending` | Outstanding review of the final change or verification of a merged fix |
 | `review:watch`, `ci:dispatch` | Detect new heads after early review and reconcile standard CI |
 | Comments, reviews and checks | Decisions, handoffs, test results, SHAs, fix references and CI outcomes |
@@ -178,7 +179,7 @@ Up to five autonomous sessions share implementation, fixes, review and investiga
 ### Assignment and recovery
 
 1. Assign a provisional slot by load and priority. Reconsider unclaimed work against the live roster, highest priority first. At equal priority, user requests and incident intake precede autonomous discoveries. Within each group the oldest work goes first. Free slots can take P0 work. Only the highest live slot takes P3 work, one item at a time.
-2. Clear dependency waits when prerequisites merge. Handle manual holds and open questions independently. Check ownership before and after claiming, when preparing a worktree and before pushing.
+2. Clear dependency waits when prerequisites merge. Handle holds and questions from intake independently. Check ownership before and after claiming, when preparing a worktree and before pushing.
 3. Record targeted tests and head SHA, request review and mark Ready. CI and review run concurrently while the implementer moves on. The next live slot other than the implementer reviews. Keep review pending if no independent slot is available.
 4. Confirm an interrupted worker has exited. Preserve and push unsent changes and record remaining work before handoff. Retest a pushed Draft at the same SHA. After an interrupted Ready transition, clear stale work labels and reconcile CI and the final review.
 
@@ -203,7 +204,7 @@ Give the next available slot to a critical failure. Pause and hand off minor wor
 
 ### Operating assumptions
 
-The developer controls repository boundaries, explicit exclusions, the release candidate and publication. Discovery can propose CI/CD changes under the existing rules. It grants no authority to deploy, spend money, change access or weaken controls. Use the developer's subscription in the official client and reserve quota for fixes and reviews. Pause new work at the limit. Never switch automatically to metered APIs or extra credits. Intake uses the launcher or a separate conversation and consumes the same subscription quota. Measure Actions minutes separately.
+The developer controls repository boundaries, explicit exclusions, the release candidate and publication. Workers decide everything else, including business, design, migration and CI/CD choices, and merge the result. If a merge into `main` deploys your product, the run deploys it. Use a separate release step if you want a gate. Workers leave some actions undone instead of asking: irreversible loss of data, spending, disclosing secrets, granting access, switching off protections and bypassing a refusal. Use the developer's subscription in the official client and reserve quota for fixes and reviews. Pause new work at the limit. Never switch automatically to metered APIs or extra credits. Intake uses the launcher or a separate conversation and consumes the same subscription quota. Measure Actions minutes separately.
 
 ## CI/CD
 
@@ -225,7 +226,9 @@ Only static checks run in per-PR CI. All times below use Japan Standard Time.
 
 The standard configuration excludes Draft events and branch pushes from PR CI. The skill dispatches static CI with the PR number, head SHA and latest Ready event ID. A new head requires another run. Workers reconcile missing runs against PR markers and history. Allow 180 seconds after an ambiguous request. Investigate an accepted run that remains invisible before any retry.
 
-A trusted workflow tests the specified SHA without write access or production secrets in the code job. A separate job reports commit status. With auto-merge enabled, the workflow fetches the PR again and merges the exact successful SHA only while the PR is Ready and the Ready event still matches. Skipped, stale or earlier Ready results cannot authorize a merge.
+A trusted workflow tests the specified SHA without write access or production secrets in the code job. A separate job reports commit status. Skipped, stale or earlier Ready results cannot authorize a merge.
+
+Workers merge with `PF merge`, also in projects with their own CI. The helper requires a success since the latest Ready event, from a GitHub Actions run or the `pr-factory/static` status, and nothing failed or running on the same SHA. GitHub then merges only that SHA. Branch rules still apply. Success reported only by an external service does not count as evidence. With `PR_FACTORY_AUTO_MERGE=true` the standard workflow merges by itself under the same conditions. Merges made with the workflow token do not start other push workflows, so prefer worker merges if deployment depends on them.
 
 ### Scheduled tests and release
 
@@ -259,7 +262,7 @@ For example, if browser navigation reveals a draft after logout, add a regressio
 | Critical workflows | Can users complete key tasks? Can failures lose data? |
 | Design | Do recent changes conflict on permissions, state transitions or update order? |
 | Test effectiveness | Would existing tests catch recent defects? Which critical paths lack coverage? |
-| Priority | Which important PRs are aging? Can a dependency or decision be resolved? |
+| Priority | Which important PRs are aging? Can a dependency be resolved? |
 
 Track merge count, critical path pass rate, oldest unresolved critical work, time from detection to verified repair, review backlog, subscription usage and CI minutes.
 
@@ -278,7 +281,7 @@ Tests use temporary Git repositories and a simulated GitHub API. The operational
 
 - Draft creation, claiming and handoff use empty commits. If project rules reject them or API branch updates, inspect the corresponding PR and branch before retrying.
 - The helper checks command exit status. Test selection, review quality and semantic deduplication depend on the workers and developer.
-- There is no intentional task wait. Host scheduling, Git and network latency, rate limits and model inference can still interrupt progress. A live launcher can replace confirmed vacancies. Host shutdown, exhausted quota and pending permissions can interrupt unattended operation.
+- There is no intentional task wait. Host scheduling, Git and network latency, rate limits and model inference can still interrupt progress. A live launcher can replace confirmed vacancies. Host shutdown and exhausted quota interrupt a run. PR-Factory cannot suppress the host's own permission prompts. Configure the permissions in the host before launch.
 - Unpushed work stays local. Resume and reconcile interrupted work and monitoring in the original launcher.
 
 ## References
