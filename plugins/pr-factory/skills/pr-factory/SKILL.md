@@ -1,6 +1,6 @@
 ---
 name: pr-factory
-description: Continuously investigate a repository and implement verified improvements through small GitHub draft pull requests across up to five coding sessions. Use for PR-Factory setup, start, request, answer, status or stop, and when asked to split an approved change into small draft PRs.
+description: Continuously investigate a repository and implement verified improvements through small GitHub draft pull requests across five to ten coding sessions. Use for PR-Factory setup, start, request, answer, status or stop, and when asked to split an approved change into small draft PRs.
 ---
 
 # PR-Factory
@@ -35,11 +35,11 @@ An explicit `start` is the user's approval for the whole run, including merges i
 - `request <change>` in the launcher or another session refines a specific user request and opens small Draft PRs. Keep any live workers running. Ask the fewest unresolved questions, one at a time. Keep implementation in the worker sessions. Never start workers for intake.
 - `answer <number> <answer>` records the user's answer to a question that intake left on a Draft at the user's wish. Workers never create such questions.
 - `status` separates active sessions from assigned PRs. `stop` stops this host's workers after preserving work. Confirm actual exits.
-- `start` takes no task or scope argument. An explicit start authorizes continuous investigation of the pinned repository, opening focused Drafts and implementing, reviewing and merging improvements without further approval, as described under Autonomous decisions. Launch even with zero requests and zero open PRs. Never ask what to work on, run Grilling or require a seed request at startup. Send specific requests through `request`. Honor explicit restrictions. Without launch intent, show the available operations. A question or a read-only inspection never authorizes a GitHub write.
+- `start` takes no task or scope argument. The user may name a number of sessions up to ten. The default is five. An explicit start authorizes continuous investigation of the pinned repository, opening focused Drafts and implementing, reviewing and merging improvements without further approval, as described under Autonomous decisions. Launch even with zero requests and zero open PRs. Never ask what to work on, run Grilling or require a seed request at startup. Send specific requests through `request`. Honor explicit restrictions. Without launch intent, show the available operations. A question or a read-only inspection never authorizes a GitHub write.
 
-## Start five independent sessions
+## Start the independent sessions
 
 1. Use one launcher per repository. Read [setup](references/setup.md) and [sessions](references/sessions.md). Recheck `PF setup`, subscription, capacity, CI, budget and existing runs. Respect operator exclusions. Investigate product and business flows, architecture, CI/CD, tests, coverage and refactoring. Never ask for seed tasks.
-2. Follow the sessions guide to select a supported independent host. Prefer a separate cloud workspace for each slot. Never substitute subagents or a shared conversation. Run `PF start --sessions MODE --checked-sha SHA` with the audited flags. Execute `PF launch` once per vacant slot in parallel. With native cloud threads, dispatch the returned prompts into separate threads. The preview alone launches nothing.
+2. Follow the sessions guide to select a supported independent host. Prefer a separate cloud workspace for each slot. Never substitute subagents or a shared conversation. Run `PF start --sessions MODE --checked-sha SHA` with the audited flags, and `--workers COUNT` when the user named a number. Execute `PF launch` once per vacant slot in parallel. With native cloud threads, dispatch the returned prompts into separate threads. The preview alone launches nothing.
 3. Match real host IDs and worker acknowledgements. Activate the confirmed list on the coordination Draft. Count only live independent sessions. Keep supervising and replace only confirmed vacancies. Keep intake responsive. Never create a local scheduler or task database.
 4. Empty queues and clean investigations never end a run. After a denied merge, record the refusal on that PR with `PF refuse` and continue independent work. On stop or quota exhaustion follow the sessions guide and do not restart.

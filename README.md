@@ -2,7 +2,7 @@
 
 **A development architecture for solo developers aiming to merge 100 small pull requests a day.**
 
-Start with an empty backlog. Five independent AI sessions look for improvements across the repository, open focused Drafts, implement them in parallel and fix problems in follow-up PRs. This repository distributes the architecture as a skill that Claude Code and Codex can run.
+Start with an empty backlog. Five independent AI sessions, or up to ten on request, look for improvements across the repository, open focused Drafts, implement them in parallel and fix problems in follow-up PRs. This repository distributes the architecture as a skill that Claude Code and Codex can run.
 
 [Install](#installation) · [Principles](#principles) · [Workflow](#from-request-to-release) · [Architecture](#runtime-architecture) · [CI/CD](#cicd) · [Monitoring](#post-merge-monitoring) · [License](#license)
 
@@ -74,7 +74,7 @@ Installing the plugin leaves project instructions unchanged. Use `request` to in
 
 ### Independent worker sessions
 
-Keep one launcher open per repository. It starts up to five fresh conversations with distinct host IDs, histories and workspaces. Subagents are never a fallback. Other conversations can submit requests. Host permissions, subscription usage, session lifetimes and capacity determine actual concurrency. Each session uses the operator's subscription. Verify overage and extra credits are disabled.
+Keep one launcher open per repository. It starts five fresh conversations, or up to ten when you name a number, with distinct host IDs, histories and workspaces. Subagents are never a fallback. Other conversations can submit requests. Host permissions, subscription usage, session lifetimes and capacity determine actual concurrency. Each session uses the operator's subscription. Verify overage and extra credits are disabled.
 
 | Host | Separate cloud workspaces | Separate local processes |
 | --- | --- | --- |
@@ -157,7 +157,7 @@ flowchart TD
 
 ### Continuous discovery
 
-`start` launches up to five independent sessions. Each begins a different investigation on the audited commit while the launcher confirms the roster. Each completed investigation rotates the worker to another area. Even a single available worker covers all five areas.
+`start` launches five independent sessions by default. Name a number to run up to ten. Slots 6 to 10 share the areas below and start on other files and questions. Each begins a different investigation on the audited commit while the launcher confirms the roster. Each completed investigation rotates the worker to another area. Even a single available worker covers all five areas.
 
 | Initial slot | Area | Example investigation |
 | --- | --- | --- |
@@ -186,13 +186,13 @@ Create Drafts for settled changes. Use `needs-input` only when the user explicit
 
 ## Runtime architecture
 
-Up to five autonomous sessions share implementation, fixes, review and investigation. Each reads the current PRs and uses a separate branch and Git worktree per implementation. GitHub PRs hold all shared work state. The host tracks the actual session IDs and process state.
+Five to ten autonomous sessions share implementation, fixes, review and investigation. Each reads the current PRs and uses a separate branch and Git worktree per implementation. GitHub PRs hold all shared work state. The host tracks the actual session IDs and process state.
 
 | GitHub record | Purpose |
 | --- | --- |
 | PR number and description | Work ID, goal, scope, acceptance criteria and prerequisites |
 | Assignees | Responsible GitHub account |
-| `slot:1` through `slot:5` | Exactly one assigned implementation slot per PR |
+| `slot:1` through `slot:10` | Exactly one assigned implementation slot per PR |
 | `P0`, `P1`, `P2`, `P3` | Exactly one priority, from urgent through important and routine to minor |
 | Draft, Ready, Merged | Implementation, locally verified change and integrated work |
 | `working`, `needs-input`, `dependency:pending`, `blocked` | Active work, question held by the user during intake, prerequisite or hold |
@@ -204,7 +204,7 @@ Up to five autonomous sessions share implementation, fixes, review and investiga
 
 ### Assignment and recovery
 
-1. Assign a provisional slot by load and priority. Reconsider unclaimed work against the live roster, highest priority first. At equal priority, user requests and incident intake precede autonomous discoveries. Within each group the oldest work goes first. Free slots can take P0 work. Only the highest live slot takes P3 work, one item at a time.
+1. Assign a provisional slot by load and priority. Reconsider unclaimed work against the live roster, highest priority first. At equal priority, user requests and incident intake precede autonomous discoveries. Within each group the oldest work goes first. Free slots can take P0 work. The highest half of the live slots also takes P3 work, one item per such slot at most. A worker can hold a second Draft while the tests of its first one run in the background.
 2. Clear dependency waits when prerequisites merge. Handle holds and questions from intake independently. Check ownership before and after claiming, when preparing a worktree and before pushing.
 3. Record targeted tests and head SHA, request review and mark Ready. CI and review run concurrently while the implementer moves on. The next live slot other than the implementer reviews. Keep review pending if no independent slot is available.
 4. Confirm an interrupted worker has exited. Preserve and push unsent changes and record remaining work before handoff. Retest a pushed Draft at the same SHA. After an interrupted Ready transition, clear stale work labels and reconcile CI and the final review.

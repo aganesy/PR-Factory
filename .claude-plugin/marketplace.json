@@ -4,14 +4,14 @@
     "name": "aganesy",
     "url": "https://github.com/aganesy"
   },
-  "description": "Start up to five independent sessions to inspect a repository continuously, open focused draft PRs and implement verified improvements. Accept user requests in parallel.",
+  "description": "Start five to ten independent sessions to inspect a repository continuously, open focused draft PRs and implement verified improvements. Accept user requests in parallel.",
   "plugins": [
     {
       "name": "pr-factory",
       "source": "./plugins/pr-factory",
-      "description": "Start up to five independent sessions to inspect a repository continuously, open focused draft PRs and implement verified improvements. Accept user requests in parallel.",
+      "description": "Start five to ten independent sessions to inspect a repository continuously, open focused draft PRs and implement verified improvements. Accept user requests in parallel.",
       "category": "development",
-      "version": "0.6.2"
+      "version": "0.7.0"
     }
   ]
 }

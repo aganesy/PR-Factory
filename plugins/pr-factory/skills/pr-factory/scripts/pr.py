@@ -19,7 +19,11 @@ from urllib.parse import quote, urlencode
 
 
 MARK = "pr-factory"
+# Five workers by default. A run can start with up to ten.
 SLOTS = tuple(range(1, 6))
+EVERY = tuple(sessions.SLOTS)
+# Drafts one worker may hold at once, all but one with tests running in the background.
+PARALLEL = 2
 PRIORITIES = ("P0", "P1", "P2", "P3")
 WORK = "working"
 ASK = "needs-input"
@@ -36,7 +40,7 @@ LABELS = {
     MARK: "116329", WORK: "0969da", ASK: "fbca04", BLOCK: "b60205",
     DEP: "d4c5f9", WATCH: "bfdadc", DISPATCH: "5319e7",
     REVIEW: "8250df", VERIFY: "bf8700", REFUSED: "b60205",
-    **{f"slot:{s}": "c5def5" for s in SLOTS},
+    **{f"slot:{s}": "c5def5" for s in EVERY},
     **dict(zip(PRIORITIES, ("b60205", "d93f0b", "fbca04", "c2e0c6"))),
 }
 PREFIX = "pr-factory/"
@@ -245,7 +249,23 @@ def origin(repo, cwd=None):
     check(detect_repo(cwd).lower() == repo.lower(), "origin changed since target selection")
 
 
+written = None
+
+
+def pace():
+    """GitHub asks clients to leave a second between writes. A burst from one operation can trip its secondary limit."""
+    global written
+    if written is not None:
+        rest = written + 1 - time.monotonic()
+        if rest > 0:
+            time.sleep(rest)
+    written = time.monotonic()
+
+
 def request(path, method="GET", payload=None):
+    # The only GraphQL call is a query, a read that uses POST.
+    if method != "GET" and path != "graphql":
+        pace()
     cmd = ["gh", "api", "--include", "--hostname", "github.com", "--method", method,
            "-H", "Accept: application/vnd.github+json", path]
     if payload is not None:
@@ -261,7 +281,7 @@ def tags(pr):
 
 
 def slot(pr):
-    names = [s for s in SLOTS if f"slot:{s}" in tags(pr)]
+    names = [s for s in EVERY if f"slot:{s}" in tags(pr)]
     return names[0] if len(names) == 1 else None
 
 
@@ -286,18 +306,18 @@ def summary(pr):
                 sha=pr.get("head", {}).get("sha"), state=pr["state"])
 
 
-def load_slot(prs, skip=()):
+def load_slot(prs, slots=SLOTS):
     def cost(s):
         assigned = [p for p in prs if slot(p) == s and p.get("draft")]
         return (any(WORK in tags(p) for p in assigned),
                 sum(4 - priority(p) for p in assigned if priority(p) is not None), s)
-    return min((s for s in SLOTS if s not in skip), key=cost)
+    return min(slots, key=cost)
 
 
 def active_slots(raw):
     values = tuple(int(x) for x in raw.split(","))
-    if not values or len(set(values)) != len(values) or not set(values) <= set(SLOTS):
-        raise argparse.ArgumentTypeError("list distinct live worker numbers from 1 to 5")
+    if not values or len(set(values)) != len(values) or not set(values) <= set(EVERY):
+        raise argparse.ArgumentTypeError("list distinct live worker numbers from 1 to 10")
     return tuple(sorted(values))
 
 
@@ -323,37 +343,59 @@ def busy(prs):
     return {slot(p) for p in prs if p["draft"] and WORK in tags(p)}
 
 
+def held(prs, s):
+    return [p for p in prs if p["draft"] and slot(p) == s and WORK in tags(p)]
+
+
+def vacant(prs, s, testing):
+    """A worker can take a second Draft while the tests of its first one run in the background."""
+    owned = held(prs, s)
+    return len(owned) < PARALLEL and all(p["number"] in testing for p in owned)
+
+
+def minor_lanes(active):
+    """The highest half of the roster also takes P3 work. The rest stays free for more important changes."""
+    return tuple(sorted(active, reverse=True)[:max(1, len(active) // 2)])
+
+
+def minor_work(prs):
+    return sum(p["draft"] and WORK in tags(p) and priority(p) == 3 for p in prs)
+
+
 def reviewer(pr, active=SLOTS):
     owner = slot(pr)
-    return next((i for i in SLOTS[owner:] + SLOTS[:owner - 1] if i in active), None) if owner else None
+    return next((i for i in EVERY[owner:] + EVERY[:owner - 1] if i in active), None) if owner else None
 
 
 def delegate(p, active):
     return slot(p) if slot(p) in active else active[(p["number"] - 1) % len(active)]
 
 
-def plan(prs, s, active=SLOTS, skip=()):
+def plan(prs, s, active=SLOTS, skip=(), testing=()):
     """Keep the highest priority implementation runnable even with a review backlog."""
     check(s in active, "worker is not active")
     occupied = busy(prs)
-    if s in occupied:
-        owned = [p for p in prs if p["draft"] and slot(p) == s and WORK in tags(p)]
+    owned = [p for p in held(prs, s) if p["number"] not in testing]
+    if owned:
         return dict(action="recover", drafts=[summary(p) for p in owned])
-    held = sorted((p for p in prs if undecided(p) and delegate(p, active) == s), key=order)
-    if held:
-        return dict(action="decide", **summary(held[0]))
+    if vacant(prs, s, testing):
+        occupied.discard(s)
+    asked = sorted((p for p in prs if undecided(p) and delegate(p, active) == s), key=order)
+    if asked:
+        return dict(action="decide", **summary(asked[0]))
     available = [i for i in active if i not in occupied]
     queue = sorted((p for p in prs if draft_job(p)), key=order)
     assigned = {}
+    lanes, minor = minor_lanes(active), minor_work(prs)
     for p in queue:
         if not available:
             break
         if priority(p) == 3:
-            # One minor lane even if the normal worker is absent.
-            if max(active) not in available or any(q["draft"] and WORK in tags(q) and
-                                                  priority(q) == 3 for q in prs):
+            free = [i for i in lanes if i in available]
+            if not free or minor >= len(lanes):
                 continue
-            worker = max(active)
+            minor += 1
+            worker = slot(p) if slot(p) in free else free[0]
         else:
             worker = slot(p) if slot(p) in available else available[0]
         available.remove(worker)
@@ -368,7 +410,7 @@ def plan(prs, s, active=SLOTS, skip=()):
         if REVIEW in tags(p) and reviewer(p, active) == s:
             tasks.append((1, priority(p), p["number"], "review", p))
     # Let a free worker race an unstarted urgent task. The branch CAS arbitrates.
-    if not job and queue and priority(queue[0]) == 0:
+    if not job and queue and priority(queue[0]) == 0 and s not in occupied:
         job = queue[0]
     # Reserve implementation capacity when every lane has reviews. The last
     # eligible lanes can still drain reviews, and free slots investigate the repository.
@@ -653,8 +695,8 @@ class Factory:
         if MARK not in tags(pr):
             check(pr["state"] == "open" and pr["draft"], "existing PR already closed or ready")
             self.api(f"/issues/{n}/assignees", "POST", {"assignees": [self.me]})
-            # One lane for minor work, even when there are many free slots.
-            selected = 5 if rank == "P3" else load_slot(self.opens())
+            # Minor work starts in the highest lane. Any free minor lane can take it.
+            selected = max(self.active) if rank == "P3" else load_slot(self.opens(), self.active)
             labels = [MARK, rank, f"slot:{selected}"]
             if ask or "\n## Open question\n" in pr["body"]:
                 labels.append(ASK)
@@ -872,7 +914,7 @@ class Factory:
                 result[n] = bool((rows.get(f"p{n}") or {}).get("merged"))
         return result
 
-    def next(self, s, step=0, skip=()):
+    def next(self, s, step=0, skip=(), testing=()):
         check(s in self.active, "slot is not active")
         check(step >= 0, "expected nonnegative round")
         prs = self.opens()
@@ -912,7 +954,7 @@ class Factory:
                     raise
                 except (Error, OSError, subprocess.TimeoutExpired) as exc:
                     notices.append(dict(number=p["number"], error=str(exc)[:300]))
-        job = dict(green, action="merge") if green else plan(prs, s, self.active, skip)
+        job = dict(green, action="merge") if green else plan(prs, s, self.active, skip, testing)
         if job["action"] == "discover":
             sha = self.api("/commits/" + quote(self.base, safe=""))["sha"]
             try:
@@ -951,34 +993,34 @@ class Factory:
         self.api("/git/refs/heads/" + branch, "PATCH", dict(sha=child["sha"], force=False))
         return child["sha"]
 
-    def claim(self, n, s, expected, skip=()):
+    def claim(self, n, s, expected, skip=(), testing=()):
         check(s in self.active, "slot is not active")
         p = self.get(n)
         owner = slot(p)
         self.guard(n, owner, expected, False)
         check(draft_job(p), "not an implementation draft")
         prs = self.opens()
-        check(s not in busy(prs), "slot already working; inspect unfinished PR")
+        check(vacant(prs, s, testing), "slot already working; inspect unfinished PR")
         if priority(p) == 3:
-            check(s == max(self.active) and not any(
-                q["draft"] and priority(q) == 3 and WORK in tags(q) for q in prs), "minor lane busy")
+            lanes = minor_lanes(self.active)
+            check(s in lanes and minor_work(prs) < len(lanes), "minor lanes busy")
         # A request can arrive after next, even on a provisional slot that
         # is no longer live. Recompute the same cross-slot order before CAS.
-        chosen = plan(prs, s, self.active, skip)
+        chosen = plan(prs, s, self.active, skip, testing)
         if priority(p) != 0 or owner == s:
             check(chosen.get("action") == "implement" and chosen.get("number") == n,
                   "assignment changed or higher priority work arrived; refresh")
         self.confirm_session()
         sha = self.advance(p, f"Claim #{n} for slot {s}")
         self.guard(n, owner, sha, False)
-        check(s not in busy(self.opens()), "slot acquired by another worker")
+        check(vacant(self.opens(), s, testing), "slot acquired by another worker")
         if owner != s:
             self.labels(n, add=[f"slot:{s}"], remove=[f"slot:{owner}"])
         self.guard(n, s, sha, False)
         self.labels(n, add=[WORK])
         p = self.guard(n, s, sha, True)
         try:
-            self.exclusive(n, s, priority(p))
+            self.exclusive(n, s, priority(p), testing)
         except RateLimited:
             raise
         except Error:
@@ -987,9 +1029,11 @@ class Factory:
             raise
         return dict(branch=p["head"]["ref"], **summary(p))
 
-    def exclusive(self, n, s, rank):
-        check(not any(x["number"] != n and x["draft"] and WORK in tags(x) and
-                      (slot(x) == s or rank == priority(x) == 3) for x in self.opens()),
+    def exclusive(self, n, s, rank, testing=None):
+        others = [x for x in self.opens() if x["number"] != n]
+        mine = held(others, s)
+        check(len(mine) < PARALLEL and (testing is None or all(x["number"] in testing for x in mine))
+              and (rank != 3 or minor_work(others) < len(minor_lanes(self.active))),
               "concurrent assignment; reconcile before editing")
 
     def checkout(self, n, s, sha):
@@ -1026,7 +1070,7 @@ class Factory:
     def handoff(self, n, s, sha, to, note, stopped):
         check(stopped, "confirm previous worker has stopped and its changes are preserved")
         p = self.guard(n, s, sha)
-        check(priority(p) != 3 or to == max(self.active), "use the active minor lane")
+        check(priority(p) != 3 or to in minor_lanes(self.active), "use an active minor lane")
         note = require_text(note, "handoff")
         new = self.advance(p, f"Handoff #{n} from slot {s} to {to}")
         self.guard(n, s, new)
@@ -1238,7 +1282,7 @@ def args():
     ctl.add_argument("number", type=int)
     action = ctl.add_mutually_exclusive_group()
     action.add_argument("--activate", type=active_slots)
-    action.add_argument("--retire", type=int, choices=SLOTS)
+    action.add_argument("--retire", type=int, choices=EVERY)
     action.add_argument("--stop", action="store_true")
     ctl.add_argument("--stopped", action="store_true")
     for name in ("target", "setup", "status", "start", "launch", "draft", "answer", "next", "explore", "propose", "claim",
@@ -1263,9 +1307,11 @@ def args():
             cmd.add_argument("--env-id", help="approved Codex Cloud environment ID")
             if name == "launch":
                 cmd.add_argument("run", type=int)
-                cmd.add_argument("slot", type=int, choices=SLOTS)
+                cmd.add_argument("slot", type=int, choices=EVERY)
             else:
                 cmd.add_argument("--running", type=active_slots, default=())
+                cmd.add_argument("--workers", type=int, choices=EVERY, default=len(SLOTS),
+                                 help="sessions in this run (default 5)")
                 cmd.add_argument("--host-mode", choices=sessions.MODES,
                                  help="permission mode the host reports for this Claude Code cloud session")
             cmd.add_argument("--checked-sha", required=True, help="default SHA from the reviewed setup audit")
@@ -1293,8 +1339,10 @@ def args():
         if name in ("next", "claim"):
             cmd.add_argument("--skip", "--refused", action="append", type=int, default=[],
                              help="PR whose merge, review or verification cannot finish now (repeatable)")
+            cmd.add_argument("--testing", action="append", type=int, default=[],
+                             help="own Draft whose tests run in the background now (repeatable)")
         if name in ("next", "explore", "propose"):
-            cmd.add_argument("slot", type=int, choices=SLOTS)
+            cmd.add_argument("slot", type=int, choices=EVERY)
             cmd.add_argument("--round", type=int, default=0, help="discovery round for this worker", dest="step")
             if name != "next":
                 cmd.add_argument("--sha", required=True, help="pinned default branch commit")
@@ -1303,10 +1351,10 @@ def args():
         if name in ("answer", "decide", "show", "context", "reconcile", "block", "unblock"):
             continue
         if name != "dispatch":
-            cmd.add_argument("slot", type=int, choices=SLOTS)
+            cmd.add_argument("slot", type=int, choices=EVERY)
         cmd.add_argument("sha")
         if name == "handoff":
-            cmd.add_argument("to", type=int, choices=SLOTS)
+            cmd.add_argument("to", type=int, choices=EVERY)
             cmd.add_argument("--stopped", action="store_true")
         if name == "merge":
             cmd.add_argument("--method", choices=("squash", "merge", "rebase"),
@@ -1363,7 +1411,11 @@ def main(a):
             report = setup_ci.inventory(git, current, 100)
             check(not report["missing_standard"] and not report["invalid"],
                   "incomplete standard CI; run setup or verify custom CI")
-        missing = set(LABELS) - {x["name"] for x in f.pages("/labels")}
+        roster = EVERY[:getattr(a, "workers", len(SLOTS))]
+        if cmd == "launch":
+            roster = EVERY[:sessions.size(f, a.run)]
+        needed = set(LABELS) - {f"slot:{s}" for s in EVERY if s not in roster}
+        missing = needed - {x["name"] for x in f.pages("/labels")}
         check(not missing, f"run setup; missing {sorted(missing)}")
         guide = SKILL_DIR / "references" / "worker.md"
         helper = SKILL_DIR / "scripts" / "pr.py"
@@ -1381,7 +1433,7 @@ def main(a):
         bot_flags = " ".join(f"--review-bot-id {uid}" for uid in bot_ids)
         feedback_policy = (f"Use only {bot_flags} for scan and feedback." if bot_flags else
                            "Use operator-only feedback. Never add review bot IDs.")
-        vacant = [s for s in SLOTS if s not in running]
+        free = [s for s in roster if s not in running]
         backend = getattr(a, "sessions", None)
         location = ("Work at the root of your own target checkout. Resolve references/worker.md and "
                     "scripts/pr.py from the trusted installation in this session. "
@@ -1409,9 +1461,9 @@ def main(a):
                 return sessions.submit(f, a, git, prompt(a.slot), current, env)
             run_number = sessions.create(f, current, a)
             return dict(repo=f.repo, actor=f.me, base=f.base, ci=mode, run=run_number, backend=backend,
-                        discovery_sha=current, permissions=host, vacant=vacant, in_progress=progress)
-        return dict(repo=f.repo, actor=f.me, base=f.base, ci=mode, vacant=vacant,
-                    discovery_sha=current, permissions=host, prompts=[prompt(s) for s in vacant],
+                        discovery_sha=current, permissions=host, vacant=free, in_progress=progress)
+        return dict(repo=f.repo, actor=f.me, base=f.base, ci=mode, vacant=free,
+                    discovery_sha=current, permissions=host, prompts=[prompt(s) for s in free],
                     in_progress=progress, preview=True, open_sessions=sessions.opened(f))
     if cmd == "status":
         return dict(f.status(), open_sessions=sessions.opened(f))
@@ -1429,7 +1481,7 @@ def main(a):
         p, warning = f.reconcile(f.get(a.number))
         return dict(pr=summary(p), attention=warning)
     if cmd == "next":
-        return dict(f.next(a.slot, a.step, a.skip), active=list(f.active))
+        return dict(f.next(a.slot, a.step, a.skip, a.testing), active=list(f.active))
     if cmd == "propose":
         return f.propose(a.slot, a.step, a.sha, json.load(sys.stdin))
     n = a.number
@@ -1445,7 +1497,7 @@ def main(a):
         return f.dispatch(n, a.sha)
     params = n, a.slot, a.sha
     if cmd == "claim":
-        return f.claim(*params, getattr(a, "skip", ()))
+        return f.claim(*params, getattr(a, "skip", ()), getattr(a, "testing", ()))
     if cmd in ("checkout", "rework", "refuse"):
         return getattr(f, cmd)(*params)
     if cmd == "merge":
