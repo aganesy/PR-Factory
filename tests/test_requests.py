@@ -198,6 +198,22 @@ class Requests(unittest.TestCase):
             self.assertNotIn(pf.VERIFY, done["labels"])
             self.assertNotIn(pf.VERIFY, pf.tags(hub.get(1)))
 
+    def test_a_claimed_draft_found_to_be_a_duplicate_or_held_does_not_keep_its_slot(self):
+        with fixture() as (f, hub):
+            for i in (1, 2, 3):
+                f.draft(t.spec(i))
+            hub.merge(3)
+            for n, leave in ((1, lambda s: f.duplicate(1, s, 3)), (2, lambda s: f.hold(2, False, "needs access"))):
+                s = pf.slot(hub.get(n))
+                f.claim(n, s, hub.get(n)["head"]["sha"])
+                self.assertEqual("recover", f.next(s)["action"])
+                if n == 1:
+                    with self.assertRaisesRegex(pf.Error, "no other slot"):
+                        f.duplicate(1, next(x for x in pf.SLOTS if x != s), 3)
+                leave(s)
+                self.assertNotEqual("recover", f.next(s)["action"])
+            self.assertEqual("closed", hub.get(1)["state"])
+
 
 if __name__ == "__main__":
     unittest.main()

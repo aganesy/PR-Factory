@@ -68,7 +68,7 @@ class Failures(unittest.TestCase):
             self.assertEqual("closed", hub.get(3)["state"])
             job = f.next(hub.get(1) and pf.summary(hub.get(1))["slot"])
             claim_and_edit(f, hub, job)
-            with self.assertRaisesRegex(pf.Error, "unstarted"):
+            with self.assertRaisesRegex(pf.Error, "no other slot"):
                 f.duplicate(1, 2, 2)
 
 

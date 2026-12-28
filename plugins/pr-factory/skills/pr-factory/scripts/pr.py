@@ -850,10 +850,11 @@ class Factory:
         return found[:5]
 
     def duplicate(self, n, s, of):
-        """Close an unstarted Draft in favor of the PR that covers the same cause."""
+        """Close a Draft without changes in favor of the PR that covers the same cause."""
         p, kept = self.get(n), self.get(of)
-        check(self.managed(p) and p["state"] == "open" and p["draft"] and WORK not in tags(p)
-              and p["changed_files"] == 0, "only an unstarted Draft can be closed as a duplicate")
+        check(self.managed(p) and p["state"] == "open" and p["draft"] and p["changed_files"] == 0
+              and (WORK not in tags(p) or slot(p) == s),
+              "only a Draft without changes that no other slot works on can be closed as a duplicate")
         check(self.managed(kept) and n != of and (kept["state"] == "open" or kept.get("merged_at")),
               "the other PR is neither open nor merged")
         check(kept.get("merged_at") or of < n or WORK in tags(kept) or not kept["draft"],
@@ -982,6 +983,9 @@ class Factory:
         else:
             self.labels(n, add=[BLOCK])
             self.comment(n, "Manual hold · " + reason)
+            if WORK in tags(p):
+                # A held Draft would otherwise come back as unfinished work and keep its slot from the next one.
+                self.labels(n, remove=[WORK])
         return summary(self.get(n))
 
     def answer(self, n, text):
