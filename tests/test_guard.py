@@ -78,6 +78,13 @@ class Guard(unittest.TestCase):
             decision = guard.decide(self.call(guard.cards.WORKER, "PreToolUse", tool_input=dict(command="pytest")))
             self.assertEqual("deny", decision["hookSpecificOutput"]["permissionDecision"])
 
+    def test_waiting_is_refused_only_in_the_foreground(self):
+        with fixture():
+            for background, denied in ((False, True), (True, False)):
+                decision = guard.decide(self.call(guard.cards.WORKER, "PreToolUse", tool_input=dict(
+                    command="sleep 200", run_in_background=background)))
+                self.assertEqual(denied, bool(decision))
+
     def test_worker_goes_back_to_work_while_its_run_is_open(self):
         with fixture():
             args = options()

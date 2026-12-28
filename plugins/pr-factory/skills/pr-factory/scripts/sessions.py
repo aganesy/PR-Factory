@@ -151,6 +151,13 @@ def control(f, a):
         require(f.api(f"/pulls/{n}")["state"] == "closed", "stop not confirmed")
         return dict(run=n, stopped=True, confirm_host_exits=True)
     launched, joined = receipts(f, n, data)
+    waiting = []
+    if getattr(a, "activate_joined", False):
+        # Closing the old run fenced its workers. Only unsent work on a claimed Draft needs their exit.
+        claimed = {x["name"] for p in f.opens() if any(x["name"] == "working" for x in p["labels"])
+                   for x in p["labels"] if x["name"].startswith("slot:")}
+        waiting = sorted(int(k) for k in joined - set(data["active"]) if f"slot:{k}" in claimed)
+        a.activate = sorted(set(active(data)) | {int(k) for k in joined} - set(waiting))
     if a.activate:
         keys = set(map(str, a.activate))
         require(keys <= joined, "only confirmed sessions can enter the roster")
@@ -167,7 +174,9 @@ def control(f, a):
         f.api(f"/pulls/{n}", "PATCH", dict(body=body(data)))
         require(read(f, n) == data, "roster update not confirmed")
     return dict(run=n, host=data["host"], active=active(data), joined=sorted(map(int, joined)),
-                submitted=sorted(map(int, launched)), vacant=[s for s in roster(data) if str(s) not in launched])
+                submitted=sorted(map(int, launched)),
+                inactive=sorted(int(k) for k in joined if k not in data["active"]), confirm_exit=waiting,
+                vacant=[s for s in roster(data) if str(s) not in launched])
 
 
 def check_mode(mode):
