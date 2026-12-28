@@ -1142,7 +1142,41 @@ class Factory:
                        f"Only the operator may clear `{REFUSED}` after resolving the refusal.")
         return summary(current)
 
-    def merge(self, n, s, sha, method=None):
+    def changed_since(self, p, since, tested=None):
+        """Files of this PR that the default branch has changed since its checks started, and the branch's tip.
+
+        Git joins two such changes without a conflict if they touch different lines, even if both add the same thing.
+        Everything here is Git, which does not count against the API limit."""
+        base = f"refs/pr-factory/merge/{p['number']}"
+        fetch(f"+refs/heads/{self.base}:{base}")
+        fetch("refs/heads/" + p["head"]["ref"])
+        tip = git("rev-parse", base)
+        def fork():
+            return git("merge-base", tip, head(p))
+        def before():
+            return git("rev-list", "-1", "--first-parent", f"--before={since}", tip)
+        if git("rev-parse", "--is-shallow-repository") == "true":
+            try:
+                enough = fork() and (tested or before())
+            except Error:
+                enough = False
+            if not enough:
+                git("fetch", "--no-tags", "--no-write-fetch-head", "--deepen=1000", "origin",
+                    f"+refs/heads/{self.base}:{base}", "refs/heads/" + p["head"]["ref"])
+                tip = git("rev-parse", base)
+        if tested:
+            check(SHA.fullmatch(tested), "--tested takes the full SHA of the default branch commit that you merged")
+            git("merge-base", "--is-ancestor", tested, tip)
+        else:
+            tested = before()
+            if not tested:
+                return [], tip
+        moved = set(git("diff", "--name-only", "--no-renames", tested, tip).splitlines())
+        if not moved:
+            return [], tip
+        return sorted(moved & set(git("diff", "--name-only", "--no-renames", fork(), head(p)).splitlines())), tip
+
+    def merge(self, n, s, sha, method=None, tested=None):
         p = self.get(n)
         check(head(p) == sha and not p["draft"] and delegate(p, self.active) == s,
               "expected your assigned Ready PR at this head")
@@ -1163,6 +1197,11 @@ class Factory:
         # Ready cycle after the CI queries, even when the head has not moved.
         ready = self.latest_ready(n)
         check(ready and ready["id"] == verdict["ready_id"], "Ready event changed; refresh")
+        shared, tip = self.changed_since(p, ready["created_at"], tested)
+        check(not shared, f"{self.base} changed files of this PR after its checks started: {', '.join(shared[:5])}. "
+              f"In the PR's worktree run git merge --no-commit {tip}, then the type check and the tests of these files. "
+              f"If they pass, run git merge --abort and repeat PF merge with --tested {tip}. If they fail or repeat a "
+              "change, run git merge --abort and PF rework")
         for last in (False, False, True):
             current = self.settled(n)
             if current.get("merged_at"):
@@ -1737,6 +1776,8 @@ def args():
             cmd.add_argument("to", type=int, choices=EVERY)
             cmd.add_argument("--stopped", action="store_true")
         if name == "merge":
+            cmd.add_argument("--tested", metavar="SHA",
+                             help="default branch commit with which you tested this PR locally")
             cmd.add_argument("--method", choices=("squash", "merge", "rebase"),
                              help="project's merge method; defaults to the first one the repository allows")
         if name == "ready":
@@ -1911,7 +1952,7 @@ def main(a):
     if cmd in ("checkout", "rework", "refuse"):
         return getattr(f, cmd)(*params)
     if cmd == "merge":
-        return f.merge(*params, a.method)
+        return f.merge(*params, a.method, a.tested)
     if cmd == "handoff":
         return f.handoff(*params, a.to, sys.stdin.read(), a.stopped)
     if cmd == "ready":
