@@ -5,6 +5,7 @@ waits in the foreground or prints very large files.
 Stop sends a worker back to work while its run is open. On an error here Claude Code goes on as without the hook.
 """
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -48,7 +49,9 @@ def on_stop(call, prompt):
     repo, ticket = TICKET.search(prompt).groups()
     # Joining again writes nothing and also works before activation.
     result = subprocess.run([sys.executable, str(Path(__file__).with_name("pr.py")), "--repo", repo, "join", ticket],
-                            cwd=call["cwd"], capture_output=True, text=True, timeout=45)
+                            # The helper needs the checkout root. The worker may have moved to another folder.
+                            cwd=os.getenv("CLAUDE_PROJECT_DIR") or call["cwd"],
+                            capture_output=True, text=True, timeout=45)
     if result.returncode and (any(x in result.stderr for x in OVER) or call.get("stop_hook_active")):
         return None
     return dict(decision="block", reason=CONTINUE)
