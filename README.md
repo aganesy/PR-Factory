@@ -126,7 +126,7 @@ Optional workflow auto-merge requires squash merging, sufficient token permissio
 3. **Keep merging.** Merge conflict-free PRs as their current heads pass the required static checks. Failures on `main` or in combined integration runs generate work while merges continue.
 4. **Review every PR asynchronously.** Track late findings after merge. The standard design leaves review completion and approval out of merge criteria.
 5. **Fix forward.** Open a new Draft per independent defect or finding. Prioritize serious failures and verify the original conditions after the fix merges. Reverts are exceptional.
-6. **Write extensive tests.** Cover normal use, boundaries, failures and interactions. Run focused checks locally and broad suites on a schedule and before release.
+6. **Write extensive tests.** Cover normal use, boundaries, failures and interactions. Workers never run a full suite. They run the tests of the affected scope, new and changed tests or the tests a scheduled run failed on. Broad suites run on a schedule and before release.
 7. **Keep work records on GitHub PRs.** Record intent, ownership, progress, remaining work and evidence where every worker can find them.
 8. **Decide without asking.** Launch is the approval. Workers choose the recommended option, record the reason and correct mistakes with new PRs.
 9. **Keep finding meaningful work.** Workers investigate on startup, while implementing and whenever the queue has no runnable work. Every proposal needs evidence, impact and acceptance criteria.
