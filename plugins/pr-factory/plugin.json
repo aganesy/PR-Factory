@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "pr-factory",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Start up to five independent sessions to inspect a repository continuously, open focused draft PRs and implement verified improvements. Accept user requests in parallel.",
   "author": {
     "name": "aganesy",

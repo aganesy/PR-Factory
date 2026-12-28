@@ -1266,6 +1266,8 @@ def args():
                 cmd.add_argument("slot", type=int, choices=SLOTS)
             else:
                 cmd.add_argument("--running", type=active_slots, default=())
+                cmd.add_argument("--host-mode", choices=sessions.MODES,
+                                 help="permission mode the host reports for this Claude Code cloud session")
             cmd.add_argument("--checked-sha", required=True, help="default SHA from the reviewed setup audit")
             cmd.add_argument("--existing", action="store_true", help="verified custom CI")
             continue
@@ -1393,10 +1395,14 @@ def main(a):
                     "implementation, review and PF merge. Never ask the user, request approval or "
                     "wait for a decision. Take the recommended option and record it. Keep investigating "
                     "even with no requests. Never wait for a task or return because the queue is empty. "
+                    "Nobody answers approval cards. Avoid calls that raise one, per Unattended calls in "
+                    "references/worker.md. "
                     f"{location}Use {mode}. {feedback_policy} Never start subagents or other sessions.")
         progress = [summary(p) for p in f.opens() if WORK in tags(p)]
         if backend:
             check(not running, "inspect the live session Draft instead of opening a second run")
+            if cmd == "start" and cloud():
+                sessions.check_mode(a.host_mode)
             env = sessions.client_env(process_env("client"))
             sessions.preflight(backend, a.env_id, git, f.base, current, env)
             if cmd == "launch":

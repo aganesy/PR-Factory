@@ -87,6 +87,17 @@ The [session procedure](plugins/pr-factory/skills/pr-factory/references/sessions
 
 Before upgrading, stop old sessions. Refresh any project-installed copies and run setup again to add the refusal label and update existing auto-merge workflows.
 
+#### Permission mode in Claude Code cloud sessions
+
+Select **Accept edits** in the mode menu before you run `start`. Workers inherit the mode of the launcher.
+
+| Mode | Merges by workers |
+| --- | --- |
+| Accept edits | Work. Connector tools and unsafe `rm` commands still ask, so workers avoid them. |
+| Auto | Refused. The classifier [blocks merging a pull request no human has approved](https://code.claude.com/docs/en/permission-modes#eliminate-prompts-with-auto-mode). Cloud sessions [ignore a repository's allow rules](https://code.claude.com/docs/en/cloud-environments), and [`autoMode` exceptions](https://code.claude.com/docs/en/auto-mode-config) are never read from a repository. |
+
+`PF start` rejects Auto and Plan there. In local sessions the committed allow rule applies before the classifier.
+
 ### Set up a project
 
 The [setup guide](plugins/pr-factory/skills/pr-factory/references/setup.md) and [helper](plugins/pr-factory/skills/pr-factory/scripts/setup_ci.py) adapt CI/CD to the project. Setup uses PyYAML 6 for configuration analysis and Bash for script validation.

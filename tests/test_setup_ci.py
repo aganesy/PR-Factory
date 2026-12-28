@@ -181,7 +181,7 @@ class Bootstrap(unittest.TestCase):
             self.assertEqual(report, ci.on_host(report, False))
             hosted = ci.on_host(report, True)
             self.assertIs(False, hosted["effective"])
-            self.assertIn("can refuse a merge", hosted["limit"])
+            self.assertIn("Accept edits", hosted["limit"])
             self.assertEqual(report, {k: hosted[k] for k in report})
 
     def test_settings_do_not_assume_missing_permissions(self):

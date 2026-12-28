@@ -122,7 +122,8 @@ def on_host(report, hosted):
         return report
     return dict(report, effective=False, limit=(
         "Claude Code does not apply a repository's allow rules in its cloud sessions. "
-        "The host judges each helper call and can refuse a merge. Record refusals and continue."))
+        "Auto mode can refuse a merge that no human approved, and no setting reaches it there. "
+        "The user selects Accept edits for the launcher before start. Workers inherit it."))
 
 
 def settings(f):
