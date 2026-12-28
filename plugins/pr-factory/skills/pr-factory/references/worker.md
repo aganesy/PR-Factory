@@ -53,6 +53,8 @@ Never run the full test suite in a worker session, at any step: implementation, 
 - the tests you added or changed, and
 - for a fix of a scheduled failure, the tests that failed there.
 
+`PF ready` and, where the project has the hooks, every shell command are checked. A command is refused if it names no tests or selects more than a tenth of the project's test files, at least ten. A whole folder of unit tests is usually too much. Never split a broad run over several commands, hide it in a script or repeat it for each mutant. For a mutation run, name the few test files that cover the mutated code.
+
 If a project's selection command chooses most of the suite, name the test files yourself. Leave lint, types, format and builds that CI repeats on Ready to CI, unless the change is likely to fail them. Once the selected tests pass, commit, push and mark Ready at once, and merge as soon as `PF next` assigns it. Fix what a scheduled run finds in a follow-up PR.
 
 ### Never wait for your own tests
@@ -60,6 +62,12 @@ If a project's selection command chooses most of the suite, name the test files 
 - Run a test batch, `PF ready` or a mutation run that takes more than a minute in the background if the host reports its end. Never sleep or poll for it in the foreground. Investigate, propose, review or verify in the meantime.
 - While the tests of your Draft N run, add `--testing N` to `PF next` and `PF claim`. You can then take one more Draft. Two is the limit, and `PF next` returns no implementation beyond it. Use the flag only for a Draft with a batch running now. Without it `PF next` returns the Draft for recovery.
 - Give each background batch its own worktree, database and port. Confirm that the previous batch in a worktree has ended before you edit there or start another.
+
+### Never end a turn while the run is open
+
+Nobody restarts an idle worker. A report that ends a turn stops the slot, even with a job running in the background or activation pending. Write no closing report between tasks. While a job runs, continue with `PF next`, or with `PF explore` before activation, and look at its output between tasks. Where the project has the hooks, a worker that tries to stop is sent back to work until its run is closed or its slot retired.
+
+Exit only on a stop from the user or the launcher, a closed run, a retired slot or lost access or quota. Save your work first. If the run is still open, end the last message with the line `PR-Factory worker exit: REASON`.
 
 ## CI, review and verification
 

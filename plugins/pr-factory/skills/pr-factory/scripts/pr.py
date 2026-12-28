@@ -1,6 +1,7 @@
 """Stateless PR-Factory operations. GitHub owns all shared state."""
 import argparse
 import discovery
+import limits
 from contextlib import contextmanager
 import hashlib
 import monitor
@@ -1095,6 +1096,12 @@ class Factory:
                   "expected committed file changes after claim")
         check(not git("status", "--porcelain", cwd=folder), "commit intended changes first")
         check(isinstance(tests, list) and tests, "supply affected and added tests as argv lists")
+        tracked = git("ls-files", cwd=folder).splitlines()
+        for argv in tests:
+            check(isinstance(argv, list) and argv and all(isinstance(x, str) for x in argv),
+                  "each test is an argv array")
+            reason = limits.full_suite(shlex.join(argv), folder, tracked)
+            check(not reason, f"{reason}. {limits.ADVICE}")
         with tempfile.TemporaryDirectory(prefix=f"pf-{s}-{n}-") as temp:
             commands = self.test_commands(tests, folder, s, n, temp)
         check(git("rev-parse", "HEAD", cwd=folder) == local
@@ -1128,8 +1135,6 @@ class Factory:
                    OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
                    CARGO_BUILD_JOBS="1", GOMAXPROCS="1", RAYON_NUM_THREADS="1")
         for argv in tests:
-            check(isinstance(argv, list) and argv and all(isinstance(x, str) for x in argv),
-                  "each test is an argv array")
             # Use only commands approved by the operator. No PR text or eval.
             print(f"Running {argv[0]}", file=sys.stderr)
             result = subprocess.run(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL,

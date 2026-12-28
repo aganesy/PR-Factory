@@ -15,7 +15,7 @@ RELATIVE = "./plugins/pr-factory"
 TEMPLATES = tuple(f"assets/pr-factory-{name}.yml" for name in ("static", "hourly", "tests"))
 SKILL_FILES = ("LICENSE", "SKILL.md", "references/operations.md", "references/worker.md",
                "scripts/pr.py", "scripts/sessions.py", "references/sessions.md",
-               "scripts/cards.py", "scripts/discovery.py", "scripts/monitor.py", "scripts/route.py", "scripts/setup_ci.py", "references/setup.md", *TEMPLATES)
+               "scripts/cards.py", "scripts/discovery.py", "scripts/guard.py", "scripts/limits.py", "scripts/monitor.py", "scripts/route.py", "scripts/setup_ci.py", "references/setup.md", *TEMPLATES)
 PORTABLE = ("plugin.json", "LICENSE", "README.md", "assets/icon.png",
             *("skills/pr-factory/" + f for f in SKILL_FILES))
 COMMANDS = {

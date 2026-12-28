@@ -17,9 +17,17 @@ EVENTS = {"pull_request", "pull_request_target", "push", "workflow_run", "merge_
 SETUP = "pr-factory/setup-"
 HOST = ".claude/settings.json"
 HELPER = ".claude/skills/pr-factory/scripts/pr.py"
-CARDS = ".claude/skills/pr-factory/scripts/cards.py"
-HOOK = dict(matcher="*", hooks=[dict(type="command", timeout=20,
-                                     command=f'python3 "$CLAUDE_PROJECT_DIR/{CARDS}"')])
+SCRIPT = ".claude/skills/pr-factory/scripts/"
+
+
+def hook(script, seconds, **matcher):
+    return dict(matcher, hooks=[dict(type="command", timeout=seconds,
+                                     command=f'python3 "$CLAUDE_PROJECT_DIR/{SCRIPT}{script}"')])
+
+
+# Without approval cards, without full test suites and without idle workers.
+HOOKS = dict(PermissionRequest=hook("cards.py", 20, matcher="*"), PreToolUse=hook("guard.py", 20, matcher="Bash"),
+             Stop=hook("guard.py", 60))
 
 
 def require(ok, msg):
@@ -96,10 +104,10 @@ def inventory(git, tree, count, cwd=None):
 
 
 def permissions(git, tree, repo, cwd=None):
-    """Compare the committed Claude Code settings with the one rule and the one hook a run needs.
+    """Compare the committed Claude Code settings with the one rule and the hooks a run needs.
 
     Only a helper installed in the project has a path that shared settings can name.
-    The rule pins that script and this repository. The hook keeps approval cards out of the run.
+    The rule pins that script and this repository. The hooks keep approval cards, full test suites and idle workers out of the run.
     Nothing here writes the file.
     """
     def read(path):
@@ -112,18 +120,20 @@ def permissions(git, tree, repo, cwd=None):
         rules = data.setdefault("permissions", {})
         allow = rules.setdefault("allow", [])
         require(isinstance(allow, list), "allow")
-        hooks = data.setdefault("hooks", {}).setdefault("PermissionRequest", [])
-        require(isinstance(hooks, list), "hooks")
+        events = data.setdefault("hooks", {})
+        for event in HOOKS:
+            require(isinstance(events.setdefault(event, []), list), "hooks")
     except (ValueError, AttributeError, TypeError):
-        return dict(file=HOST, missing=[rule, "PermissionRequest hook " + CARDS],
+        return dict(file=HOST, missing=[rule, *(event + " hook" for event in HOOKS)],
                     note="cannot parse the settings; inspect them")
     missing = []
     if rule not in allow:
         allow.append(rule)
         missing.append(rule)
-    if HOOK not in hooks:
-        hooks.append(HOOK)
-        missing.append("PermissionRequest hook " + CARDS)
+    for event, wanted in HOOKS.items():
+        if wanted not in events[event]:
+            events[event].append(wanted)
+            missing.append(event + " hook")
     return dict(file=HOST, missing=missing, proposed=data) if missing else dict(file=HOST, missing=[])
 
 
@@ -133,7 +143,7 @@ def on_host(report, hosted):
         return report
     return dict(report, effective=False, limit=(
         "Claude Code does not apply a repository's allow rules in its cloud sessions. "
-        "It runs the committed hook only in a session with this one repository attached. "
+        "It runs the committed hooks only in a session with this one repository attached. "
         "Auto mode can refuse a merge that no human approved, and no setting reaches it there. "
         "The user selects Accept edits for the launcher before start. Workers inherit it."))
 
@@ -218,7 +228,7 @@ def staged(git, run, base, folder, count, existing, repo):
             wanted = permissions(git, base, repo, folder).get("proposed")
             present = git("ls-tree", tree, "--", name, cwd=folder)
             require(wanted and present and json.loads(git("show", tree + ":" + name, cwd=folder)) == wanted,
-                    f"{name} may only add the missing rule and hook from PF setup")
+                    f"{name} may only add the missing rule and hooks from PF setup")
             require(present.startswith("100644 "), "only regular files allowed")
             continue
         require(re.fullmatch(r"\.github/(workflows/[^/]+\.ya?ml|pr-factory/[\w./-]+\.(sh|md))", name),
