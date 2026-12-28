@@ -1,4 +1,5 @@
 """How many GitHub requests the helper needs, and that saving them never hides a change."""
+from contextlib import contextmanager
 import subprocess
 import tempfile
 import time
@@ -10,25 +11,28 @@ from operational import fixture, claim_and_edit, pf, t
 import monitor
 
 
+@contextmanager
+def stored():
+    with tempfile.TemporaryDirectory() as tmp, patch.object(pf, "store", Path(tmp)):
+        yield
+
+
+@contextmanager
+def counted(hub):
+    seen = []
+    def request(path, method="GET", payload=None):
+        seen.append((method, path))
+        return hub(path, method, payload)
+    with patch.object(pf, "request", request):
+        yield seen
+
+
 class Requests(unittest.TestCase):
-    def store(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.enterContext(patch.object(pf, "store", Path(tmp.name)))
-
-    def count(self, hub):
-        seen = []
-        def request(path, method="GET", payload=None):
-            seen.append((method, path))
-            return hub(path, method, payload)
-        self.enterContext(patch.object(pf, "request", request))
-        return seen
-
     def test_early_answers_serve_one_read_and_no_read_after_a_write(self):
-        with fixture() as (f, hub):
+        with fixture() as (f, hub), counted(hub) as seen:
             f.draft(t.spec(1))
             f.draft(t.spec(2))
-            seen = self.count(hub)
+            seen.clear()
             f.ahead(["/pulls/1", "/pulls/2", "/pulls/1"])
             self.assertEqual(2, len(seen))
             f.get(1)
@@ -53,12 +57,11 @@ class Requests(unittest.TestCase):
                 f.ahead(["/pulls/98", "/pulls/99"])
 
     def test_merged_prs_are_read_once_but_keep_fresh_labels(self):
-        with fixture() as (f, hub):
-            self.store()
+        with fixture() as (f, hub), stored(), counted(hub) as seen:
             f.draft(t.spec(1))
             hub.merge(1)
             f.labels(1, add=[pf.VERIFY])
-            seen = self.count(hub)
+            seen.clear()
             reads = lambda: seen.count(("GET", f"repos/{t.REPO}/pulls/1"))
             s = next(s for s in pf.SLOTS if list(f.pending(s)))
             first = reads()
@@ -70,8 +73,7 @@ class Requests(unittest.TestCase):
             self.assertEqual(first, reads())
 
     def test_an_open_dependency_is_asked_again(self):
-        with fixture() as (f, hub):
-            self.store()
+        with fixture() as (f, hub), stored():
             f.draft(t.spec(1))
             self.assertFalse(f.merged(1))
             hub.merge(1)
@@ -93,11 +95,10 @@ class Requests(unittest.TestCase):
             self.assertFalse([x for x in seen if x.startswith("/commits/")])
 
     def test_an_exhausted_limit_is_not_asked_again_before_its_reset(self):
-        self.store()
         limited = subprocess.CompletedProcess([], 1, "HTTP/2.0 403 Forbidden\nX-RateLimit-Remaining: 0\n"
                                               f"X-RateLimit-Reset: {int(time.time()) + 600}\n\n", "")
         fine = subprocess.CompletedProcess([], 0, "HTTP/2.0 200 OK\n\n5", "")
-        with patch.object(subprocess, "run", side_effect=[limited, fine]) as run:
+        with stored(), patch.object(subprocess, "run", side_effect=[limited, fine]) as run:
             for _ in range(3):
                 with self.assertRaisesRegex(pf.RateLimited, "do not retry before"):
                     pf.request("url")
