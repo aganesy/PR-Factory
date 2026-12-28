@@ -31,8 +31,8 @@ EXCLUDE = re.compile(r"(^|/)(?:node_modules|vendor|dist|\.git|coverage|\.venv|__
 
 
 def focus(slot, step):
-    if not 1 <= slot <= len(AREAS) or step < 0:
-        raise ValueError("expected slot 1..5 and nonnegative round")
+    if not 1 <= slot <= 2 * len(AREAS) or step < 0:
+        raise ValueError("expected slot 1..10 and nonnegative round")
     return AREAS[(slot - 1 + step) % len(AREAS)]
 
 
@@ -51,12 +51,16 @@ def brief(git, slot, step, sha):
             continue
         (hits if preferred.search(path) else other).append(path)
 
+    # Slots 6 to 10 share the areas of 1 to 5. Start them half a listing away with the next probe.
+    second = (slot - 1) // len(AREAS)
+
     # Each area advances its own window every time the full roster rotates.
     # Include non-matching files so unfamiliar directory layouts also get attention.
     def window(items, size, start=0):
         if not items:
             return []
-        offset = ((step // len(AREAS)) * size + (step % len(AREAS)) * size + start) % len(items)
+        offset = ((step // len(AREAS)) * size + (step % len(AREAS)) * size + start
+                  + second * (len(items) // 2)) % len(items)
         return [items[(offset + i) % len(items)] for i in range(min(size, len(items)))]
 
     # Favor code over incidental metadata on the first pass. Preserve tree
@@ -71,8 +75,8 @@ def brief(git, slot, step, sha):
     hits.sort(key=tier)
     other.sort(key=tier)
     count = min(len(hits), max(4, 6 - len(other)))
-    paths = window(hits, count) + window(other, 6 - count, 3 * (slot - 1))
+    paths = window(hits, count) + window(other, 6 - count, 3 * ((slot - 1) % len(AREAS)))
     return dict(action="discover", slot=slot, round=step, next_round=step + 1,
-                sha=sha, area=area, probe=probes[(step // len(AREAS)) % len(probes)],
+                sha=sha, area=area, probe=probes[(step // len(AREAS) + second) % len(probes)],
                 paths=paths, instruction="Inspect the pinned code and related paths. Verify a finding before "
                 "PF propose. If none qualifies, continue with the next round immediately.")

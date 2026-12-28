@@ -1,5 +1,5 @@
 ---
-description: Start up to five independent sessions for continuous discovery, implementation and merging without asking
+description: Start five to ten independent sessions for continuous discovery, implementation and merging without asking
 disable-model-invocation: true
 ---
 

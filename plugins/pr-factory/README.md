@@ -1,6 +1,6 @@
 # PR-Factory
 
-Start up to five independent coding sessions on a GitHub repository with an empty queue. Workers continuously investigate the product, business processes, repository structure, CI/CD, coverage, tests and refactoring opportunities. They open focused draft pull requests for verified improvements, implement them and review each other. Assignments, dependencies and follow-up reviews live on GitHub.
+Start five independent coding sessions, or up to ten on request, on a GitHub repository with an empty queue. Workers continuously investigate the product, business processes, repository structure, CI/CD, coverage, tests and refactoring opportunities. They open focused draft pull requests for verified improvements, implement them and review each other. Assignments, dependencies and follow-up reviews live on GitHub.
 
 ## Requirements
 
