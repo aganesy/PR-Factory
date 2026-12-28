@@ -29,6 +29,8 @@ If a call is refused or waits for approval, do that step without it or leave it 
 3. attach any other finished patch as a comment on the Draft of its finding, so the next worker finds it with `PF context`, and
 4. run `PF next` once more for a merge. If it returns `finish` again, end with the line `PR-Factory worker exit: run finishing`.
 
+If GitHub accepts nothing new at that moment, do not wait. Put each unsent finding as its complete `PF propose` JSON into your closing message, with the patch if it is under 100 lines. The launcher submits them.
+
 Start no new investigation, claim or long test. Another slot of the next run takes over open PRs.
 
 ## Continuous discovery

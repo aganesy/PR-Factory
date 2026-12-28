@@ -320,6 +320,13 @@ class Requests(unittest.TestCase):
             self.assertEqual(5, pf.request("repos/a/b/issues/1/labels", "POST", {}))
             self.assertEqual(5, pf.request("repos/a/b/pulls"))
             self.assertIn("creation", pf.capacity())
+            start = time.time()
+            for minutes, wait in ((6, 600), (17, 1200), (38, 1800)):
+                with patch.object(time, "time", return_value=start + minutes * 60), \
+                        patch.object(subprocess, "run", return_value=limited):
+                    with self.assertRaises(pf.CreationLimited):
+                        pf.request("repos/a/b/pulls", "POST", {})
+                    self.assertAlmostEqual(minutes * 60 + wait, pf.creation_limit() - start, delta=2)
 
 
 if __name__ == "__main__":

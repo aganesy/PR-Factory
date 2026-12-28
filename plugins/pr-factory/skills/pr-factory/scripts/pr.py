@@ -68,6 +68,10 @@ class CreationLimited(RateLimited):
     """GitHub accepts no new PR, issue or comment for now. Reads, labels and merges still work."""
 
 
+LIMITED = ("GitHub accepts no new PR or comment for now (500 an hour for one account); do not retry before {}. "
+           "Merges, reviews, verification and local work go on. Keep findings and patches in local files until then")
+
+
 class IncompleteWorktree(Error):
     """Fetch saw an invalid HEAD while Git was registering a worktree."""
 
@@ -168,11 +172,7 @@ def run(*args, cwd=None, data=None, timeout=120):
                           int(reset) if exhausted and reset.isdigit() else 0)
                 due = due + 1 if due > now else now + 60
                 if "content creation" in (result.stdout + result.stderr).lower():
-                    # The limit counts a whole hour, so it does not clear within a minute.
-                    due = max(due, now + 300)
-                    exc = CreationLimited("GitHub accepts no new PR or comment for now (500 an hour for one account); "
-                                          f"do not retry before {monitor.iso(due)}. Merges, reviews, verification and "
-                                          "local work go on. Keep findings and patches in local files until then")
+                    exc = CreationLimited(LIMITED.format(monitor.iso(due)))
                 else:
                     exc = RateLimited("GitHub rate limit; do not retry before " + monitor.iso(due))
                 exc.until = due
@@ -336,12 +336,20 @@ def request(path, method="GET", payload=None):
         raise RateLimited("GitHub rate limit; do not retry before " + monitor.iso(until))
     creates = method == "POST" and path.endswith(("/pulls", "/issues", "/comments"))
     if creates and creation_limit():
-        raise CreationLimited("GitHub accepts no new PR or comment; do not retry before " + monitor.iso(creation_limit()))
+        raise CreationLimited(LIMITED.format(monitor.iso(creation_limit())))
     try:
         return exchange(path, method, payload)
     except RateLimited as exc:
+        if creates and isinstance(exc, CreationLimited):
+            # Refused attempts of ten slots can keep the limit alive, so each slot asks less and less often.
+            last = recall("creation wait") or [0, 0]
+            wait = min(1800, 2 * last[1]) if time.time() - last[0] < 3600 and last[1] else 300
+            exc.until = max(exc.until, int(time.time()) + wait)
+            remember("creation wait", [time.time(), wait])
+            remember("creation limit", exc.until)
+            raise CreationLimited(LIMITED.format(monitor.iso(exc.until))) from None
         if exc.until:
-            remember("creation limit" if creates and isinstance(exc, CreationLimited) else "rate limit", exc.until)
+            remember("rate limit", exc.until)
         raise
 
 
