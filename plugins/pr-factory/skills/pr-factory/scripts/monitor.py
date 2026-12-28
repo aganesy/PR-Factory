@@ -18,6 +18,9 @@ def iso(value):
     return dt.datetime.fromtimestamp(value, UTC).strftime(FORMAT)
 
 
+HALF_DAY = 12 * 3600
+
+
 def identity(*values):
     return hashlib.sha256("\0".join(map(str, values)).encode()).hexdigest()[:32]
 
@@ -68,8 +71,11 @@ def executions(f, lo, hi, follow, scheduled):
 
     for rid in set(follow):
         process(f.api(f"/actions/runs/{int(rid)}"))
-    for r in run_window(f, lo - 48 * 3600, hi):
-        process(r)
+    # Fixed half days keep the same address in every scan, so GitHub can answer the older ones without cost.
+    for start in range((lo - 48 * 3600) // HALF_DAY * HALF_DAY, hi + 1, HALF_DAY):
+        for r in run_window(f, start, start + HALF_DAY - 1):
+            if not r.get("created_at") or epoch(r["created_at"]) <= hi:
+                process(r)
     missing = []
     if scheduled:
         # UTC :17. Allow for queueing; surface candidates, never dispatch by guess.
@@ -171,7 +177,10 @@ def scan(f, since, until=None, follow=(), scheduled=False, sweep=False, bot_ids=
                     continue
                 touched.add(n)
             event(n, "inline" if field == "pull_request_url" else "comment", c, c["updated_at"])
-    for n in sorted(touched):
+    order = sorted(touched)
+    for i, n in enumerate(order):
+        if i % 50 == 0:
+            f.ahead([f.page(f"/pulls/{x}/reviews") for x in order[i:i + 50]])
         for r in f.pages(f"/pulls/{n}/reviews"):
             if not r.get("submitted_at"):
                 continue

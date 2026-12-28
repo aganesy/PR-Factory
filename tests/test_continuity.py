@@ -1,5 +1,7 @@
 """Regression assertions for the operational review. No GitHub or model credentials."""
 from concurrent.futures import ThreadPoolExecutor
+import os
+import tempfile
 import threading
 import time
 import unittest
@@ -248,7 +250,7 @@ class Continuity(unittest.TestCase):
                      "X-RateLimit-Reset: 160", code=1),
             response("HTTP/2.0 429 Too Many Requests", code=1),
             response("HTTP/2.0 403 Forbidden", code=1)]
-        with patch.object(time, "time", return_value=50), \
+        with patch.object(time, "time", return_value=50), patch.object(pf, "store", False), \
                 patch.object(pf.subprocess, "run", side_effect=responses) as run:
             self.assertEqual(pf.request("url"), {"n": 4})
             self.assertIsNone(pf.request("url", "POST"))
@@ -259,6 +261,41 @@ class Continuity(unittest.TestCase):
             with self.assertRaisesRegex(pf.Error, "gh api failed"):
                 pf.request("url")
             self.assertEqual(run.call_count, 5)
+
+    def test_unchanged_answers_are_read_again_without_cost(self):
+        def answer(status, body="", remaining=9, code=0):
+            return pf.subprocess.CompletedProcess([], code, f'HTTP/2.0 {status}\nETag: "a{body}"\n'
+                f"X-RateLimit-Resource: core\nX-RateLimit-Remaining: {remaining}\nX-RateLimit-Reset: 160\n\n{body}", "")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pf, "store", Path(tmp)), patch.object(pf, "budget", {}):
+            answers = [answer("200 OK", "1"), answer("304 Not Modified", code=1), answer("200 OK", "2", 8),
+                       answer("304 Not Modified", code=1), answer("200 OK", "3"), answer("200 OK", "4")]
+            with patch.object(pf.subprocess, "run", side_effect=answers) as run:
+                self.assertEqual([1, 1, 2, 2], [pf.request("url") for _ in range(4)])
+                calls = [c[0][0] for c in run.call_args_list]
+                self.assertNotIn("-H If-None-Match", " ".join(calls[0]))
+                self.assertEqual(['If-None-Match: "a1"', 'If-None-Match: "a1"', 'If-None-Match: "a2"'],
+                                 [c[-1] for c in calls[1:]])
+                self.assertEqual(3, pf.request("other"))
+                for file in Path(tmp).iterdir():
+                    file.write_text("damaged")
+                self.assertEqual(4, pf.request("url"))
+            self.assertEqual(9, pf.capacity()["api"]["remaining"])
+            self.assertEqual({}, pf.capacity(9))
+
+    def test_cloud_session_reads_its_account_and_repository_every_ten_minutes(self):
+        reply = pf.subprocess.CompletedProcess([], 0, 'HTTP/2.0 200 OK\nETag: "a"\n\n{"login": "x"}', "")
+        for hosted, expected in ((True, 3), (False, 6)):
+            with self.subTest(hosted=hosted), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(pf, "store", Path(tmp)), patch.object(pf, "cloud", return_value=hosted), \
+                    patch.object(pf.subprocess, "run", return_value=reply) as run:
+                for path in ("user", "repos/a/b", "repos/a/b/pulls/1") if not hosted else ("user", "repos/a/b"):
+                    pf.request(path)
+                    pf.request(path)
+                if hosted:
+                    file = pf.cached("user")
+                    os.utime(file, (time.time() - 700,) * 2)
+                    pf.request("user")
+                self.assertEqual(expected, run.call_count)
 
     def test_bounded_old_review_sweep(self):
         with fixture() as (f, hub):

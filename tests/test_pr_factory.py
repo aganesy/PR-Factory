@@ -231,6 +231,10 @@ class Repository(unittest.TestCase):
         # Keep the class-wide Git identity alive between tests, even on a clean runner.
         request_patch = patch.object(pf, "request", self.hub)
         request_patch.start()
+        # Repositories of several tests reuse PR numbers.
+        store_patch = patch.object(pf, "store", False)
+        store_patch.start()
+        self.addCleanup(store_patch.stop)
         self.addCleanup(request_patch.stop)
         self.origin_patch = patch.object(pf, "origin")
         self.origin_patch.start()
