@@ -114,7 +114,7 @@ class Bootstrap(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no setup changes"):
             self.setup_ci(check=True, existing=True)
 
-    def test_host_rule_is_the_only_setting_setup_can_add(self):
+    def test_host_rule_and_hook_are_the_only_settings_setup_can_add(self):
         report = self.setup_ci()["permissions"]
         self.assertEqual([], report["missing"])
         self.assertNotIn("proposed", report)
@@ -126,11 +126,13 @@ class Bootstrap(unittest.TestCase):
         pf.git("push", "origin", "main")
         report = self.setup_ci()["permissions"]
         rule = f"Bash(python3 {ci.HELPER} --repo {t.REPO} *)"
-        self.assertEqual([rule], report["missing"])
-        self.assertEqual({"permissions": {"allow": ["Read", rule], "deny": ["X"]}}, report["proposed"])
+        self.assertEqual([rule, "PermissionRequest hook " + ci.CARDS], report["missing"])
+        hooks = {"PermissionRequest": [ci.HOOK]}
+        self.assertEqual({"permissions": {"allow": ["Read", rule], "deny": ["X"]}, "hooks": hooks}, report["proposed"])
         folder = Path(self.setup_ci(prepare=True, existing=True)["folder"])
-        for wrong in ({"permissions": {"allow": ["Read", rule, "Bash"], "deny": ["X"]}},
-                      {"permissions": {"allow": ["Read", rule]}}, {}):
+        for wrong in ({"permissions": {"allow": ["Read", rule, "Bash"], "deny": ["X"]}, "hooks": hooks},
+                      {"permissions": {"allow": ["Read", rule], "deny": ["X"]}},
+                      {"permissions": {"allow": ["Read", rule]}, "hooks": hooks}, {}):
             (folder / ci.HOST).write_text(json.dumps(wrong))
             pf.git("add", ci.HOST, cwd=folder)
             with self.assertRaisesRegex(ValueError, "may only add"):

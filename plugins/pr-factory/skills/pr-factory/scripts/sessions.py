@@ -80,7 +80,7 @@ def size(f, n):
     return len(read(f, n)["generation"])
 
 
-def read(f, n):
+def read(f, n, any_skill=False):
     p = f.api(f"/pulls/{n}")
     require(p["state"] == "open" and p["draft"] and p["user"]["login"] == f.me
             and p["base"]["ref"] == f.base and p["head"]["ref"] == BRANCH
@@ -90,7 +90,7 @@ def read(f, n):
     require(raw.startswith(NOTICE + "\n\n```json\n"), "unexpected session metadata")
     data = json.loads(raw.removeprefix(NOTICE + "\n\n```json\n").removesuffix("\n```"))
     require(isinstance(data, dict) and raw == body(data) and data["head"] == p["head"]["sha"]
-            and data["host"] in HOSTS and data["skill"] == fingerprint()
+            and data["host"] in HOSTS and (any_skill or data["skill"] == fingerprint())
             and len(data["generation"]) in SLOTS and all(type(i) is int and i > 0 for i in data["generation"])
             and isinstance(data["active"], dict) and all(s in map(str, roster(data))
             and TOKEN.fullmatch(t) for s, t in data["active"].items()),
@@ -142,7 +142,8 @@ def check_in(f, ticket, join=False):
 
 def control(f, a):
     n = a.number
-    data = read(f, n)
+    # An upgraded launcher must be able to stop the run of the previous version.
+    data = read(f, n, any_skill=a.stop)
     if a.stop:
         # Reopening a stopped Draft must not revive the old workers.
         data.update(active={}, generation=[i + 1 for i in data["generation"]])
@@ -229,6 +230,16 @@ def command(host, prompt, base, env_id):
     raise ValueError("no CLI for this host")
 
 
+def launch_log(git, cwd=None):
+    return Path(cwd or ".", git("rev-parse", "--git-path", "pr-factory-launched", cwd=cwd))
+
+
+def printed(git, prompt, cwd=None):
+    """The approval card hook allows a worker session only for a prompt recorded here."""
+    log = launch_log(git, cwd)
+    return log.is_file() and hashlib.sha256(prompt.encode()).hexdigest() in log.read_text().split()
+
+
 def submit(f, a, git, prompt, sha, env):
     n, s = a.run, a.slot
     data = read(f, n)
@@ -251,6 +262,8 @@ def submit(f, a, git, prompt, sha, env):
     if getattr(a, "restriction", ""):
         prompt += "\nAdditional operator restrictions: " + a.restriction
     if host == "native-cloud":
+        with launch_log(git).open("a") as log:
+            log.write(hashlib.sha256(prompt.encode()).hexdigest() + "\n")
         return dict(run=n, slot=s, prompt=prompt, requires_independent_cloud_session=True)
     cwd = Path.cwd()
     if host.endswith("-local"):
