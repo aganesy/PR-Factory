@@ -2,6 +2,7 @@
 import argparse
 import discovery
 import limits
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import monitor
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from time import monotonic
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -58,6 +60,8 @@ class Error(RuntimeError):
 
 class RateLimited(Error):
     """Stop this invocation instead of automatically replaying writes."""
+
+    until = None
 
 
 class IncompleteWorktree(Error):
@@ -158,8 +162,10 @@ def run(*args, cwd=None, data=None, timeout=120):
                 reset = fields.get("x-ratelimit-reset", "")
                 due = max(now + (int(retry) if retry.isdigit() else 0),
                           int(reset) if exhausted and reset.isdigit() else 0)
-                raise RateLimited("GitHub rate limit; do not retry before " +
-                                  monitor.iso(due + 1 if due > now else now + 60))
+                due = due + 1 if due > now else now + 60
+                exc = RateLimited("GitHub rate limit; do not retry before " + monitor.iso(due))
+                exc.until = due
+                raise exc
         if cloud() and args[0] in ("git", "gh"):
             # A failed transport may print a credentialed URL. Report only a status.
             code = re.search(r"HTTP/\S+ (\d{3})", result.stdout[:100])
@@ -293,7 +299,36 @@ def keep_answer(file, tag, body):
         pass
 
 
+def recall(key):
+    """A fact that never changes again, such as a merged PR. It costs no request the second time."""
+    file = cached("fact " + key)
+    try:
+        return json.loads(file.read_text(encoding="utf-8"))[1] if file else None
+    except (OSError, ValueError, IndexError, TypeError):
+        return None
+
+
+def remember(key, value):
+    file = cached("fact " + key)
+    if file:
+        keep_answer(file, "", value)
+    return value
+
+
 def request(path, method="GET", payload=None):
+    until = recall("rate limit")
+    if until and time.time() < until <= time.time() + 3700:
+        # Asking an exhausted API again only prolongs the wait.
+        raise RateLimited("GitHub rate limit; do not retry before " + monitor.iso(until))
+    try:
+        return exchange(path, method, payload)
+    except RateLimited as exc:
+        if exc.until:
+            remember("rate limit", exc.until)
+        raise
+
+
+def exchange(path, method, payload):
     # The only GraphQL call is a query, a read that uses POST.
     if method != "GET" and path != "graphql":
         pace()
@@ -502,6 +537,7 @@ def require_text(value, name, limit=8000):
 class Factory:
     def __init__(self, repo):
         origin(repo)
+        self.early = {}
         self.repo = repo
         actor = request("user")
         check(isinstance(actor, dict) and actor.get("login"), "cannot verify the GitHub account")
@@ -522,7 +558,40 @@ class Factory:
             now = tuple(sessions.check_in(self, self.ticket))
             check(now == self.active or grown and set(self.active) <= set(now), "roster changed; refresh")
 
+    def ahead(self, suffixes):
+        """Read in parallel what the next steps need. An answer serves one read soon after. A write drops them all."""
+        paths = [x for x in dict.fromkeys(suffixes) if x not in self.early]
+        if len(paths) < 2:
+            return
+        def read(path):
+            try:
+                return path, (monotonic(), request(f"repos/{self.repo}{path}"))
+            except RateLimited:
+                raise
+            except (Error, OSError, subprocess.TimeoutExpired):
+                return path, None  # The regular read reports it.
+        cached("")  # Create the store once, before the threads.
+        with ThreadPoolExecutor(6) as pool:
+            self.early.update((path, answer) for path, answer in pool.map(read, paths) if answer)
+
+    def merged(self, n):
+        """Merged is final, so ask only until then."""
+        if n not in self.landed:
+            if not recall(f"{self.repo} merged {n}"):
+                p = self.api(f"/pulls/{n}")
+                if not p.get("merged_at"):
+                    return False
+                remember(f"{self.repo} merged {n}", p)
+            self.landed.add(n)
+        return True
+
     def api(self, suffix, method="GET", payload=None):
+        if method != "GET":
+            self.early.clear()
+        else:
+            stamp, answer = self.early.pop(suffix, (0, None))
+            if stamp and monotonic() - stamp < 20:
+                return answer
         return request(f"repos/{self.repo}{suffix}", method, payload)
 
     def set_draft(self, n, draft):
@@ -543,11 +612,14 @@ class Factory:
                 return
         raise Error("transition not confirmed; reconcile the PR and preserve unsent work")
 
+    @staticmethod
+    def page(path, page=1, **filters):
+        return f"{path}?" + urlencode(dict(filters, page=page, per_page=100))
+
     def pages(self, path, **filters):
         page = 1
         while True:
-            params = urlencode(dict(filters, page=page, per_page=100))
-            batch = self.api(f"{path}?{params}")
+            batch = self.api(self.page(path, page, **filters))
             check(isinstance(batch, list), "unexpected GitHub collection")
             yield from batch
             if len(batch) < 100:
@@ -614,7 +686,14 @@ class Factory:
                         or item["user"]["login"] != self.me or slot(item) is None):
                     continue
                 if reviewer(item, self.active) == s or delegate(item, self.active) == s:
-                    p = self.api(f"/pulls/{n}")
+                    # Only the labels of a merged PR still change, and the list has them.
+                    p = recall(f"{self.repo} merged {n}")
+                    if p:
+                        p = dict(p, labels=item["labels"])
+                    else:
+                        p = self.api(f"/pulls/{n}")
+                        if p.get("merged_at"):
+                            remember(f"{self.repo} merged {n}", p)
                     if self.managed(p) and p.get("merged_at"):
                         seen.add(n)
                         yield p
@@ -652,8 +731,9 @@ class Factory:
         # leave its validation to the caller's guard.
         for delay in (0, 1, 2, 4, 8, 15):
             time.sleep(delay)
-            if head(self.get(n)) != before:
-                return
+            p = self.get(n)
+            if head(p) != before:
+                return p
 
     def untouched(self, old, new, files):
         """A finding still holds on a newer base if no file that it names has changed since."""
@@ -916,8 +996,7 @@ class Factory:
                 failed.append(name)
         def collection(path, key, **filters):
             for page in range(1, 11):
-                query = urlencode(dict(filters, page=page, per_page=100))
-                batch = self.api(f"{path}?{query}")[key]
+                batch = self.api(self.page(path, page, **filters))[key]
                 yield from batch
                 if len(batch) < 100:
                     return
@@ -925,6 +1004,7 @@ class Factory:
         # Runs, unlike their jobs, exist before every job has been scheduled.
         # Job names repeat across workflows, so compare runs of one workflow.
         latest = {}
+        # `next` read these two in advance, so a PR whose runs are not over needs no further request.
         for run in collection("/actions/runs", "workflow_runs", head_sha=sha):
             key = run["workflow_id"], run["event"]
             if key not in latest or run["id"] > latest[key]["id"]:
@@ -936,6 +1016,9 @@ class Factory:
                     and run["event"] in ("pull_request", "push")
                     and monitor.epoch(run["created_at"]) >= since):
                 candidates.append(run)
+        if failed or waiting:
+            return result("failed", *failed) if failed else result("pending", *waiting)
+        self.ahead([self.page(f"/commits/{sha}/{x}") for x in ("check-runs", "status")])
         latest = {}
         for item in collection(f"/commits/{sha}/check-runs", "check_runs"):
             key = item["app"]["slug"], item["name"]
@@ -966,6 +1049,10 @@ class Factory:
                     break
         return result("green", *passed) if passed else result("no CI evidence")
 
+    def evidence(self, p):
+        """The reads with which `gate` starts."""
+        return [self.page(f"/issues/{p['number']}/events"), self.page("/actions/runs", head_sha=head(p))]
+
     def settled(self, n):
         """After each merge GitHub reports no merge state for a few seconds. Asking starts the computation."""
         for delay in (1, 2, 3, None):
@@ -974,8 +1061,8 @@ class Factory:
                 return p
             time.sleep(delay)
 
-    def mergeable(self, p, settle=True):
-        p = self.get(p["number"])
+    def mergeable(self, p, settle=True, fresh=False):
+        p = p if fresh else self.get(p["number"])
         if p["state"] != "open" or p["draft"] or tags(p) & MERGE_HOLDS:
             return None
         if p.get("mergeable") is False:
@@ -1015,7 +1102,8 @@ class Factory:
         if p.get("merged_at"):
             return dict(merged=True, **summary(p))
         check(p["state"] == "open" and not tags(p) & MERGE_HOLDS, "PR is closed or on hold")
-        verdict = self.mergeable(p)
+        self.ahead(self.evidence(p))
+        verdict = self.mergeable(p, fresh=True)
         check(verdict and verdict["sha"] == sha and verdict["ci"] == "green",
               "not mergeable: " + (verdict or {"ci": "PR changed"})["ci"])
         info = self.api("")
@@ -1073,9 +1161,7 @@ class Factory:
             batch = missing[offset:offset+50]
             if len(batch) == 1 or cloud():
                 for n in batch:
-                    if n not in self.landed and self.api(f"/pulls/{n}").get("merged_at"):
-                        self.landed.add(n)
-                    result[n] = n in self.landed
+                    result[n] = self.merged(n)
                 continue
             fields = " ".join(f"p{n}:pullRequest(number:{n}){{merged}}" for n in batch)
             owner, name = self.repo.split("/")
@@ -1092,6 +1178,8 @@ class Factory:
     def next(self, s, step=0, skip=(), testing=()):
         check(s in self.active, "slot is not active")
         check(step >= 0, "expected nonnegative round")
+        self.ahead([self.page("/pulls", state="open", base=self.base)] +
+                   [self.page("/issues", state="closed", labels=f"{MARK},{x}") for x in (REVIEW, VERIFY, WATCH)])
         prs = self.opens()
         # One dependency lookup per number per poll, shared by all drafts.
         merged = self.dependency_snapshot(prs)
@@ -1107,6 +1195,10 @@ class Factory:
                 continue
             prs[i] = dict(p, labels=p["labels"] + [{"name": DEP}])
         prs.extend(self.pending(s))
+        mine = [p for p in prs if p["state"] == "open" and not p["draft"] and slot(p)
+                and delegate(p, self.active) == s and p["number"] not in skip
+                and not tags(p) & (MERGE_HOLDS | {DISPATCH})][:10]
+        self.ahead([x for p in mine for x in [f"/pulls/{p['number']}", *self.evidence(p)]])
         notices, green, waiting = [], None, []
         for i, p in enumerate(prs):
             if not p["draft"] and slot(p) and delegate(p, self.active) == s:
@@ -1130,6 +1222,7 @@ class Factory:
                     raise
                 except (Error, OSError, subprocess.TimeoutExpired) as exc:
                     notices.append(dict(number=p["number"], error=str(exc)[:300]))
+        self.early.clear()  # A claim right after this must see the present state.
         job = dict(green, action="merge") if green else plan(prs, s, self.active, skip, testing)
         if job["action"] == "discover":
             sha = self.api("/commits/" + quote(self.base, safe=""))["sha"]
@@ -1153,7 +1246,7 @@ class Factory:
         if active is not None:
             check((WORK in tags(p)) == active and not tags(p) & {BLOCK, ASK, DEP},
                   "not runnable or already taken")
-            check(all(self.api(f"/pulls/{d}").get("merged_at") for d in deps(p)),
+            check(all(self.merged(d) for d in deps(p)),
                   "dependency not merged")
         return p
 
@@ -1357,8 +1450,9 @@ class Factory:
             self.labels(n, remove=[WORK])
             p = self.get(n)
         if REVIEW not in tags(p):
-            reviewed = any(c["body"].splitlines()[0] == f"<!-- pr-factory review {sha} -->"
-                           for c in self.notes(n))
+            fact = f"{self.repo} reviewed {n} {sha}"
+            reviewed = recall(fact) or any(c["body"].splitlines()[0] == f"<!-- pr-factory review {sha} -->"
+                                           for c in self.notes(n)) and remember(fact, True)
             if not reviewed:
                 self.labels(n, add=[REVIEW])
                 p = self.get(n)
