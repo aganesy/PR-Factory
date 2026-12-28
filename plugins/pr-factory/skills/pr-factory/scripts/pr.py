@@ -64,6 +64,10 @@ class RateLimited(Error):
     until = None
 
 
+class CreationLimited(RateLimited):
+    """GitHub accepts no new PR, issue or comment for now. Reads, labels and merges still work."""
+
+
 class IncompleteWorktree(Error):
     """Fetch saw an invalid HEAD while Git was registering a worktree."""
 
@@ -163,7 +167,14 @@ def run(*args, cwd=None, data=None, timeout=120):
                 due = max(now + (int(retry) if retry.isdigit() else 0),
                           int(reset) if exhausted and reset.isdigit() else 0)
                 due = due + 1 if due > now else now + 60
-                exc = RateLimited("GitHub rate limit; do not retry before " + monitor.iso(due))
+                if "content creation" in (result.stdout + result.stderr).lower():
+                    # The limit counts a whole hour, so it does not clear within a minute.
+                    due = max(due, now + 300)
+                    exc = CreationLimited("GitHub accepts no new PR or comment for now (500 an hour for one account); "
+                                          f"do not retry before {monitor.iso(due)}. Merges, reviews, verification and "
+                                          "local work go on. Keep findings and patches in local files until then")
+                else:
+                    exc = RateLimited("GitHub rate limit; do not retry before " + monitor.iso(due))
                 exc.until = due
                 raise exc
         if cloud() and args[0] in ("git", "gh"):
@@ -323,12 +334,20 @@ def request(path, method="GET", payload=None):
     if until and time.time() < until <= time.time() + 3700:
         # Asking an exhausted API again only prolongs the wait.
         raise RateLimited("GitHub rate limit; do not retry before " + monitor.iso(until))
+    creates = method == "POST" and path.endswith(("/pulls", "/issues", "/comments"))
+    if creates and creation_limit():
+        raise CreationLimited("GitHub accepts no new PR or comment; do not retry before " + monitor.iso(creation_limit()))
     try:
         return exchange(path, method, payload)
     except RateLimited as exc:
         if exc.until:
-            remember("rate limit", exc.until)
+            remember("creation limit" if creates and isinstance(exc, CreationLimited) else "rate limit", exc.until)
         raise
+
+
+def creation_limit():
+    until = recall("creation limit")
+    return until if until and time.time() < until <= time.time() + 3700 else None
 
 
 def exchange(path, method, payload):
@@ -367,7 +386,11 @@ def exchange(path, method, payload):
 
 
 def capacity(limit=1500):
-    """Tell workers in time that the shared hourly limit runs out."""
+    """Tell workers in time that the shared hourly limit runs out, and that GitHub accepts nothing new."""
+    until = creation_limit()
+    if until:
+        return dict(creation=dict(resumes=monitor.iso(until), advice="GitHub accepts no new PR or comment until then. "
+                    "Merge, review, verify and finish claimed work. Keep findings in local files and propose them later."))
     if budget and budget["remaining"] < limit:
         return dict(api=dict(remaining=budget["remaining"], resets=monitor.iso(budget["resets"]),
                              advice="Few GitHub requests are left for all slots. Finish merges first. Then investigate, "
@@ -423,6 +446,14 @@ def active_slots(raw):
 def mentioned(text):
     """Names of the files a finding is about."""
     return {x.removeprefix("./").lstrip("/") for x in re.findall(r"[\w@()\[\].-]+(?:/[\w@()\[\].-]+)+\.\w{1,5}\b|[\w-]+\.(?:test|spec)\.\w+", text)}
+
+
+RECORD = re.compile(r"^<!-- pr-factory (?:tests|review|verify) [0-9a-f]{40,64} -->$", re.M)
+
+
+def request_text(p):
+    """The description without the records that the helper appends to it."""
+    return RECORD.split(p.get("body") or "", maxsplit=1)[0]
 
 
 def same_file(a, b):
@@ -851,7 +882,7 @@ class Factory:
         files = mentioned(text)
         found = []
         for p in prs:
-            theirs = mentioned(p["title"] + " " + (p["body"] or "")) if p["number"] != n else ()
+            theirs = mentioned(p["title"] + " " + request_text(p)) if p["number"] != n else ()
             shared = {x for x in files if any(same_file(x, y) for y in theirs)}
             if shared and 2 * len(shared) >= len(files):
                 found.append(dict(number=p["number"], title=p["title"], shared=sorted(shared)))
@@ -1518,7 +1549,7 @@ class Factory:
             self.settle(n, sha)
         p = self.guard(n, s, local, True)
         check(p["changed_files"] > 0, "empty PR")
-        self.note_once(n, f"tests {local}", f"Local tests passed ({len(commands)} commands) · {local}\n\n"
+        self.record(p, f"tests {local}", f"Local tests passed ({len(commands)} commands) · {local}\n\n"
                      f"Implementation slot {s} · Review slot {reviewer(p, self.active) or 'awaiting another worker'}")
         self.labels(n, add=[REVIEW, DISPATCH] if dispatch else [REVIEW])
         self.confirm_session()
@@ -1561,6 +1592,21 @@ class Factory:
         return [c for c in self.pages(f"/issues/{n}/comments")
                 if monitor.operator(self, c) and (c.get("body") or "").startswith("<!-- pr-factory ")]
 
+    def record(self, p, key, text):
+        """Append a record to the PR's description. A comment would count against GitHub's 500 new items an hour."""
+        n, marker = p["number"], f"<!-- pr-factory {key} -->"
+        body = (p["body"] or "").replace("\r\n", "\n")
+        if marker in body.splitlines():
+            return p["html_url"]
+        while sessions.FOOTER.search(body):  # The host adds its own again.
+            body = sessions.FOOTER.sub("", body)
+        body = f"{body.rstrip()}\n\n{marker}\n{text}\n"
+        if len(body) > 60_000:
+            return self.note_once(n, key, text)
+        answer = self.api(f"/issues/{n}", "PATCH", dict(body=body))
+        check(marker in (answer["body"] or "").splitlines(), "record not confirmed; repeat the command")
+        return p["html_url"]
+
     def note_once(self, n, key, text):
         marker = f"<!-- pr-factory {key} -->"
         for c in self.notes(n):
@@ -1580,7 +1626,8 @@ class Factory:
             p = self.get(n)
         if REVIEW not in tags(p):
             fact = f"{self.repo} reviewed {n} {sha}"
-            reviewed = recall(fact) or any(c["body"].splitlines()[0] == f"<!-- pr-factory review {sha} -->"
+            marker = f"<!-- pr-factory review {sha} -->"
+            reviewed = marker in (p["body"] or "").splitlines() or recall(fact) or any(c["body"].splitlines()[0] == marker
                                            for c in self.notes(n)) and remember(fact, True)
             if not reviewed:
                 self.labels(n, add=[REVIEW])
@@ -1675,7 +1722,7 @@ class Factory:
             check(reviewer(p, self.active) == s, "expected a different, designated reviewer")
         else:
             check(delegate(p, self.active) == s and p.get("merged_at"), "expected the active verifier")
-        url = self.note_once(n, f"{kind} {sha}", f"PR-Factory {kind} · slot {s} · {sha}\n\n"
+        url = self.record(p, f"{kind} {sha}", f"PR-Factory {kind} · slot {s} · {sha}\n\n"
                            + require_text(note, "report"))
         if p.get("merged_at"):
             # Neither the head nor the Draft state of a merged PR changes.
