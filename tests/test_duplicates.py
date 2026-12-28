@@ -1,7 +1,11 @@
 """Slots that see the same problem at once converge on one PR."""
+from io import StringIO
 import json
+import os
 from pathlib import Path
+import sys
 import unittest
+from unittest.mock import patch
 
 from operational import claim_and_edit, fixture, pf
 from test_discovery import cli, suggestion
@@ -68,7 +72,101 @@ class Failures(unittest.TestCase):
                 f.duplicate(1, 2, 2)
 
 
+class Timing(unittest.TestCase):
+    def ready(self, f, hub):
+        sha = pf.git("rev-parse", "HEAD")
+        p = f.propose(1, 0, sha, suggestion(1))
+        sha = f.ready(*claim_and_edit(f, hub, f.next(p["slot"])))["sha"]
+        f.labels(1, remove=[pf.DISPATCH])
+        return p["slot"], sha
+
+    def test_merge_survives_the_moments_after_another_merge(self):
+        with fixture() as (f, hub), patch.object(pf.time, "sleep"):
+            s, sha = self.ready(f, hub)
+            f.gate = lambda p: dict(ci="green", checks=[], ready_id=24, **pf.summary(p))
+            real, reads, puts = f.api, [], []
+            def api(path, method="GET", *a):
+                if path == "/pulls/1" and method == "GET":
+                    reads.append(1)
+                    return dict(real(path), mergeable=None if len(reads) % 3 else True)
+                if path == "/pulls/1/merge":
+                    puts.append(1)
+                    if len(puts) == 1:
+                        raise pf.Error("GitHub request failed (HTTP 405)")
+                return real(path, method, *a)
+            f.api = api
+            self.assertEqual("merge", f.next(s)["action"])
+            self.assertTrue(f.merge(1, s, sha)["merged"])
+            self.assertEqual(2, len(puts))
+
+    def test_lasting_unknown_state_and_running_checks_are_named(self):
+        with fixture() as (f, hub), patch.object(pf.time, "sleep"):
+            s, sha = self.ready(f, hub)
+            f.gate = lambda p: dict(ci="green", checks=[], ready_id=24, **pf.summary(p))
+            hub.pulls[1]["mergeable"] = None
+            self.assertIn("computes", f.next(s)["attention"][0]["ci"])
+            with self.assertRaisesRegex(pf.Error, "computes"):
+                f.merge(1, s, sha)
+            f.gate = lambda p: dict(ci="pending", checks=["unit"], ready_id=24, **pf.summary(p))
+            self.assertEqual([dict(number=1, checks=["unit"])], f.next(s)["waiting_for_ci"])
+
+    def test_finding_survives_a_base_that_moved_elsewhere(self):
+        with fixture() as (f, hub):
+            old = pf.git("rev-parse", "HEAD")
+            commit = Failures.commit
+            commit(self, "web/other.ts", "1")
+            self.assertTrue(f.propose(1, 0, old, suggestion(1))["created"])
+            self.assertTrue(f.propose(1, 0, old, suggestion(1))["duplicate"])
+            commit(self, "jobs/export.py", "1")
+            with self.assertRaisesRegex(pf.Error, "moved"):
+                f.propose(1, 0, old, suggestion(2))
+            with self.assertRaisesRegex(pf.Error, "names no file"):
+                f.propose(1, 0, old, dict(suggestion(3), evidence="Seen twice"))
+
+    def test_checkout_inside_a_worktree_is_not_nested(self):
+        with fixture() as (f, hub):
+            sha, root = pf.git("rev-parse", "HEAD"), Path.cwd().resolve()
+            p = f.propose(1, 0, sha, suggestion(1))
+            c = f.claim(1, p["slot"], p["sha"])
+            inside = root / ".pr-factory/worktrees/9-abc"
+            pf.git("worktree", "add", "--detach", str(inside), sha)
+            os.chdir(inside)
+            try:
+                path = Path(f.checkout(1, p["slot"], c["sha"])["path"])
+            finally:
+                os.chdir(root)
+            self.assertEqual(root / ".pr-factory/worktrees", path.parent)
+
+    def test_every_path_of_a_batch_has_one_slot(self):
+        paths = [f"src/{i}.ts" for i in range(40)]
+        found = []
+        for s in (1, 2, 5):
+            with patch.object(sys, "argv", ["pr.py", "--repo", "a/b", "share", str(s), "--active", "1,2,5"]), \
+                    patch.object(sys, "stdin", StringIO("\n".join(paths))):
+                found += pf.main(pf.args())["paths"]
+        self.assertEqual(sorted(paths), sorted(found))
+
+
 class Commands(unittest.TestCase):
+    def test_quoted_operators_are_text(self):
+        files = [f"tests/test_{i}.py" for i in range(200)]
+        for command in ("ls node_modules/.bin | grep -E 'tsx|pytest|esbuild'", 'rg "a;pytest" src', "# don't\nls"):
+            self.assertIsNone(limits.full_suite(command, ".", files), command)
+        for command in ("ls 'a|b' | cat; pytest", 'echo "$(pytest)"', "# don't\npytest", "echo don't; pytest"):
+            self.assertTrue(limits.full_suite(command, ".", files), command)
+
+    def test_foreground_waits_and_whole_file_dumps(self):
+        for command in ("sleep 45", "sleep 1m; ls", "for i in 1 2 3; do ls; sleep 10; done",
+                        "until test -f x; do sleep 3; done", "while ! test -f x; do sleep 1; done"):
+            self.assertTrue(limits.idle(command), command)
+        for command in ("npm run dev & sleep 5; curl x", "echo sleep 60", "for i in 1 2; do sleep 2; done", "rg 'sleep 90'"):
+            self.assertIsNone(limits.idle(command), command)
+        with fixture():
+            Path("big.txt").write_text("x" * 50_000)
+            self.assertTrue(limits.flood("cat big.txt", "."))
+            for command in ("cat app.txt", "cat big.txt | head", "cat big.txt > y", "sed -n 1,9p big.txt"):
+                self.assertIsNone(limits.flood(command, "."), command)
+
     def test_project_can_list_its_own_broad_commands(self):
         with fixture():
             Path(".github/pr-factory").mkdir(parents=True)

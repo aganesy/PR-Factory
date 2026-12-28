@@ -240,18 +240,18 @@ class Merging(unittest.TestCase):
                 self.assertEqual(f.mergeable(hub.get(1))["ci"], "pending")
 
     def test_conflicts_rules_holds_and_methods(self):
-        with fixture() as (f, hub):
+        with fixture() as (f, hub), patch.object(pf.time, "sleep"):
             sha = self.ready(f, hub)
             hub.runs = [run(sha)]
             pull = hub.pulls[1]
-            for change, expected in ((dict(mergeable=False), "conflict"), (dict(mergeable=None), "pending"),
+            for change, expected in ((dict(mergeable=False), "conflict"), (dict(mergeable=None), "checks passed; GitHub still computes the merge state, try PF merge"),
                                      (dict(mergeable_state="blocked"), "held by branch rules")):
                 before = {k: pull[k] for k in change}
                 pull.update(change)
                 self.assertEqual(f.mergeable(hub.get(1))["ci"], expected)
                 job = f.next(1)
                 self.assertNotEqual(job["action"], "merge")
-                self.assertEqual("attention" in job, expected != "pending")
+                self.assertIn("attention", job)
                 pull.update(before)
             f.labels(1, add=[pf.BLOCK])
             self.assertNotEqual(f.next(1)["action"], "merge")

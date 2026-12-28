@@ -23,6 +23,7 @@ SELECTS = {"playwright": {"-g", "--grep", "--last-failed", "--only-changed", "--
            "jest": {"-o", "--onlyChanged", "--findRelatedTests", "--listTests", "--onlyFailures"}}
 HEREDOC = re.compile(r"^(?P<line>.*<<-?[ \t]*['\"]?(?P<end>\w+)['\"]?.*)\n(?P<body>(?:.*\n)*?)[ \t]*(?P=end)[ \t]*$", re.M)
 ASSIGNED = re.compile(r"(?:^|[\s;])([A-Za-z_]\w*)=(\"[^\"\n]*\"|'[^'\n]*'|[^\s;'\"]+)")
+SUBSHELL = re.compile(r"\$\(([^()]*)\)")
 ADVICE = ("Workers never run a full test suite or a large part of it. Name the test files of the changed behavior and "
           "its direct callers, those you added or changed, or those that failed in a scheduled run. "
           "Scheduled runs cover the rest. Do not split the suite over several commands.")
@@ -45,7 +46,72 @@ def shell(text):
         # A variable with several values stays unresolved.
         values[name] = value.strip("\"'") if name not in values else "$" + name
     text = re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: values.get(m[1], m[0]), text)
-    return [words(s) for s in re.split(r"[\n;|&()]+", text)]
+    return [words(s) for s in segments(text) + [x for s in SUBSHELL.findall(text) for x in segments(s)]]
+
+
+def segments(text):
+    """Split at control operators outside quotes. Comments are dropped."""
+    out, part, quote, i = [], "", None, 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'":
+            part += text[i:i + 2]
+            i += 2
+            continue
+        if quote:
+            quote = None if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (not part or part[-1].isspace()):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+            continue
+        elif c in "\n;|&()":
+            out.append(part)
+            part = ""
+            i += 1
+            continue
+        part += c
+        i += 1
+    # An unfinished quote is no reason to miss a command.
+    return re.split(r"[\n;|&()]+", text) if quote else out + [part]
+
+
+def idle(text):
+    """Say why the command only waits in the foreground, or return None."""
+    total, times, loop = 0, 1, False
+    for argv in shell(text):
+        if argv[:1] == ["for"] and "in" in argv:
+            items = argv[argv.index("in") + 1:]
+            times = 10 if not items or any("$" in x or "{" in x for x in items) else len(items)
+        while argv and argv[0] in ("do", "then", "else", "while", "until", "!", "{", "timeout"):
+            loop = loop or argv[0] in ("while", "until")
+            argv = argv[1:]
+        if argv[:1] == ["done"]:
+            times, loop = 1, False
+        if len(argv) == 2 and argv[0] == "sleep":
+            amount = re.fullmatch(r"(\d*\.?\d+)([smh]?)", argv[1])
+            seconds = float(amount[1]) * {"": 1, "s": 1, "m": 60, "h": 3600}[amount[2]] if amount else 0
+            if loop:
+                return "a loop that waits in the foreground"
+            total += seconds * times
+    return f"{total:.0f} seconds of sleep in the foreground" if total > 20 else None
+
+
+def flood(text, folder):
+    """Say why printing whole files would fill the context, or return None."""
+    commands = shell(text)
+    if "|" in text or ">" in text:
+        return None
+    size = 0
+    for argv in commands:
+        if argv[:1] == ["cat"]:
+            for name in argv[1:]:
+                try:
+                    size += (Path(folder) / name).stat().st_size
+                except OSError:
+                    pass
+    return f"cat would print {size // 1000} KB" if size > 40_000 else None
 
 
 def scripts(folder):

@@ -1,6 +1,7 @@
 """PreToolUse and Stop hook for Claude Code: keep PR-Factory workers on limited tests and at work.
 
-It acts only in worker sessions. PreToolUse refuses a command that runs a full test suite or a large part of it.
+It acts only in worker sessions. PreToolUse refuses a command that runs a full test suite or a large part of it,
+waits in the foreground or prints very large files.
 Stop sends a worker back to work while its run is open. On an error here Claude Code goes on as without the hook.
 """
 import json
@@ -28,9 +29,17 @@ def before_tool(call):
     # The command may enter the worktree of a PR. Its tests are the same but for the change.
     tracked = subprocess.run(["git", "ls-files"], cwd=cwd, capture_output=True, text=True, timeout=10).stdout.splitlines()
     reason = limits.full_suite(command, cwd, tracked)
+    advice = limits.ADVICE
+    if not reason and not call["tool_input"].get("run_in_background"):
+        reason = limits.idle(command)
+        advice = ("Run the job itself in the background. It reports its end. Continue with PF next, a review or "
+                  "PF explore now.")
+    if not reason:
+        reason = limits.flood(command, cwd)
+        advice = "Search for the names you need and read only those line ranges. A full context costs about a minute."
     if reason:
         return dict(hookSpecificOutput=dict(hookEventName="PreToolUse", permissionDecision="deny",
-                                            permissionDecisionReason=f"Refused: {reason}. {limits.ADVICE}"))
+                                            permissionDecisionReason=f"Refused: {reason}. {advice}"))
 
 
 def on_stop(call, prompt):

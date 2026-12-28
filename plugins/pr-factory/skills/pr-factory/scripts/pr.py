@@ -591,7 +591,19 @@ class Factory:
             if head(self.get(n)) != before:
                 return
 
-    def seed(self, branch, key, expected=None):
+    def untouched(self, old, new, files):
+        """A finding still holds on a newer base if no file that it names has changed since."""
+        if old == new:
+            return True
+        try:
+            fetch("refs/heads/" + self.base)
+            git("merge-base", "--is-ancestor", old, new)
+        except Error:
+            return False
+        changed = {x.rsplit("/", 1)[-1] for x in git("diff", "--name-only", "--no-renames", old, new).splitlines()}
+        return bool(files) and not files & changed
+
+    def seed(self, branch, key, expected=None, files=frozenset()):
         # A stable ref makes an interrupted create retryable from another session.
         refs = self.api("/git/matching-refs/heads/" + branch)
         if any(x["ref"] == f"refs/heads/{branch}" for x in refs):
@@ -599,11 +611,12 @@ class Factory:
             check(tip["commit"]["message"] == f"Draft {key} [pr-factory]",
                   "unexpected pre-existing branch")
             if expected:
-                check(tip.get("parents") and tip["parents"][0]["sha"] == expected,
+                check(tip.get("parents") and self.untouched(expected, tip["parents"][0]["sha"], files),
                       "interrupted discovery branch has a different base; inspect it")
             return
         base = self.api("/commits/" + quote(self.base, safe=""))
-        check(not expected or expected == base["sha"], "default branch moved; recheck finding")
+        check(not expected or self.untouched(expected, base["sha"], files),
+              "default branch moved and changed a file of this finding, or the finding names no file; recheck it")
         message = f"Draft {key} [pr-factory]"
         if cloud():
             self.push_child(branch, base["sha"], message, create=True)
@@ -641,7 +654,7 @@ class Factory:
         try:
             git("cat-file", "-e", found["sha"] + "^{commit}")
         except Error:
-            fetch(found["sha"])
+            fetch("refs/heads/" + self.base)
         check(path and git("ls-tree", "--full-tree", "--name-only", found["sha"], "--", path) == path,
               "failure.test is no file of that commit")
         return dict(spec, fix=True, key="failure-" + hashlib.sha256(path.encode()).hexdigest()[:16])
@@ -696,7 +709,7 @@ class Factory:
         ask = spec.get("question", "")
         if ask:
             ask = require_text(ask, "question")
-        check(isinstance(spec.get("fix", False), bool), "fix must be a boolean")
+        check(isinstance(spec.get("fix", False), bool), "fix must be a boolean; describe the change in goal or decision")
         event = spec.get("event")
         if event is not None:
             check(spec.get("fix") and isinstance(event, str) and re.fullmatch(r"[0-9a-f]{32}", event),
@@ -736,7 +749,9 @@ class Factory:
         if not pr:
             for dep in depends:
                 self.api(f"/pulls/{dep}")
-            self.seed(branch, branch[len(PREFIX):], source["sha"] if source else None)
+            self.seed(branch, branch[len(PREFIX):], source["sha"] if source else None,
+                      mentioned(" ".join((title, goal, done, source["evidence"],
+                                          (spec.get("failure") or {}).get("test", "")))) if source else frozenset())
             body = (f"<!-- pr-factory deps={','.join(map(str, depends))} -->\n"
                     + ("<!-- pr-factory discovery -->\n" if source else "")
                     + f"## Goal\n\n{goal}\n\n## Acceptance criteria\n\n{done}\n")
@@ -886,16 +901,27 @@ class Factory:
                     break
         return result("green", *passed) if passed else result("no CI evidence")
 
-    def mergeable(self, p):
+    def settled(self, n):
+        """After each merge GitHub reports no merge state for a few seconds. Asking starts the computation."""
+        for delay in (1, 2, 3, None):
+            p = self.get(n)
+            if delay is None or p.get("mergeable") is not None or p["state"] != "open":
+                return p
+            time.sleep(delay)
+
+    def mergeable(self, p, settle=True):
         p = self.get(p["number"])
         if p["state"] != "open" or p["draft"] or tags(p) & MERGE_HOLDS:
             return None
         verdict = self.gate(p)
         if verdict["ci"] == "green":
+            if settle and p.get("mergeable") is None:
+                p = self.settled(p["number"])
+                check(head(p) == verdict["sha"], "PR head changed; refresh")
             if p.get("mergeable") is False:
                 verdict["ci"] = "conflict"
             elif p.get("mergeable") is None:
-                verdict["ci"] = "pending"
+                verdict["ci"] = "checks passed; GitHub still computes the merge state, try PF merge"
             elif p.get("mergeable_state") in ("blocked", "behind"):
                 verdict["ci"] = "held by branch rules"
         return verdict
@@ -934,16 +960,28 @@ class Factory:
         # Ready cycle after the CI queries, even when the head has not moved.
         ready = self.latest_ready(n)
         check(ready and ready["id"] == verdict["ready_id"], "Ready event changed; refresh")
-        current = self.get(n)
-        check(current["state"] == "open" and not current["draft"] and head(current) == sha
-              and delegate(current, self.active) == s and not tags(current) & MERGE_HOLDS
-              and (DISPATCH in tags(current)) == (DISPATCH in tags(p))
-              and current.get("mergeable") is True
-              and current.get("mergeable_state") not in ("blocked", "behind"),
-              "PR changed or is on hold; refresh")
-        # GitHub rejects the request if the head has moved since the checks.
-        self.confirm_session()
-        answer = self.api(f"/pulls/{n}/merge", "PUT", dict(sha=sha, merge_method=method))
+        for last in (False, False, True):
+            current = self.settled(n)
+            if current.get("merged_at"):
+                return dict(merged=True, **summary(current))
+            check(current["state"] == "open" and not current["draft"] and head(current) == sha
+                  and delegate(current, self.active) == s and not tags(current) & MERGE_HOLDS
+                  and (DISPATCH in tags(current)) == (DISPATCH in tags(p)), "PR changed or is on hold; refresh")
+            check(current.get("mergeable") is not None, "GitHub still computes the merge state; try again after the next task")
+            check(current["mergeable"] is True and current.get("mergeable_state") not in ("blocked", "behind"),
+                  "not mergeable: conflict or branch rules")
+            # GitHub rejects the request if the head has moved since the checks.
+            self.confirm_session()
+            try:
+                answer = self.api(f"/pulls/{n}/merge", "PUT", dict(sha=sha, merge_method=method))
+                break
+            except RateLimited:
+                raise
+            except Error as exc:
+                # GitHub answers 405 when another merge moved the base branch at that moment.
+                if last or "405" not in str(exc):
+                    raise
+                time.sleep(2)
         check(answer.get("merged"), "merge not confirmed; reconcile the PR")
         return dict(merged=True, commit=answer["sha"], **summary(self.get(n)))
 
@@ -1001,7 +1039,7 @@ class Factory:
                 continue
             prs[i] = dict(p, labels=p["labels"] + [{"name": DEP}])
         prs.extend(self.pending(s))
-        notices, green = [], None
+        notices, green, waiting = [], None, []
         for i, p in enumerate(prs):
             if not p["draft"] and slot(p) and delegate(p, self.active) == s:
                 try:
@@ -1012,10 +1050,11 @@ class Factory:
                     if (p["number"] not in skip and p["state"] == "open"
                             and not p["draft"] and not tags(p) & MERGE_HOLDS
                             and (DISPATCH not in tags(p) or warning and warning["ci"] == "check merge")):
-                        warning = self.mergeable(p)
+                        warning = self.mergeable(p, settle=not green)
                         if warning and warning["ci"] == "green":
                             green, warning = green or warning, None
                         elif warning and warning["ci"] == "pending":
+                            waiting.append(dict(number=p["number"], checks=warning["checks"]))
                             warning = None
                     if warning:
                         notices.append(warning)
@@ -1033,6 +1072,8 @@ class Factory:
             job = discovery.brief(git, s, step, sha)
         if notices:
             job["attention"] = notices
+        if waiting:
+            job["waiting_for_ci"] = waiting
         return job
 
     def guard(self, n, s, expected, active=None):
@@ -1078,7 +1119,8 @@ class Factory:
         chosen = plan(prs, s, self.active, skip, testing)
         if priority(p) != 0 or owner == s:
             check(chosen.get("action") == "implement" and chosen.get("number") == n,
-                  "assignment changed or higher priority work arrived; refresh")
+                  "assignment changed or higher priority work arrived; PF next now selects "
+                  f"{chosen.get('action')} {chosen.get('number') or ''}".rstrip())
         self.confirm_session()
         sha = self.advance(p, f"Claim #{n} for slot {s}")
         self.guard(n, owner, sha, False)
@@ -1110,6 +1152,9 @@ class Factory:
         self.exclusive(n, s, priority(p))
         branch = p["head"]["ref"]
         root = Path(git("rev-parse", "--show-toplevel")).resolve()
+        if ".pr-factory" in root.parts:
+            # Called inside another PR's worktree. Removing that one would delete a nested one with its changes.
+            root = Path(*root.parts[:root.parts.index(".pr-factory")])
         folder = root / ".pr-factory" / "worktrees" / f"{n}-{sha[:12]}"
         check(folder.resolve() == folder, "unsafe worktree path")
         folder.parent.mkdir(parents=True, exist_ok=True)
@@ -1359,7 +1404,7 @@ def args():
     action.add_argument("--retire", type=int, choices=EVERY)
     action.add_argument("--stop", action="store_true")
     ctl.add_argument("--stopped", action="store_true")
-    for name in ("target", "setup", "status", "start", "launch", "draft", "answer", "next", "explore", "propose", "claim",
+    for name in ("target", "setup", "status", "start", "launch", "draft", "answer", "next", "explore", "share", "propose", "claim",
                  "checkout", "handoff", "ready", "merge", "refuse", "decide", "dispatch", "review", "verify",
                  "rework", "duplicate", "scan", "show", "context", "feedback", "seen", "reconcile", "block", "unblock"):
         cmd = sub.add_parser(name)
@@ -1415,6 +1460,10 @@ def args():
                              help="PR whose merge, review or verification cannot finish now (repeatable)")
             cmd.add_argument("--testing", action="append", type=int, default=[],
                              help="own Draft whose tests run in the background now (repeatable)")
+        if name == "share":
+            cmd.add_argument("slot", type=int, choices=EVERY)
+            cmd.add_argument("--active", type=active_slots, required=True)
+            continue
         if name in ("next", "explore", "propose"):
             cmd.add_argument("slot", type=int, choices=EVERY)
             cmd.add_argument("--round", type=int, default=0, help="discovery round for this worker", dest="step")
@@ -1448,6 +1497,10 @@ def main(a):
         check(a.repo is None, "target takes no --repo")
         return dict(repo=detect_repo())
     check(a.repo is not None, "pin --repo to the result of target")
+    if cmd == "share":
+        check(a.slot in a.active, "slot is not active")
+        return dict(paths=[p for p in map(str.strip, sys.stdin) if p and sorted(a.active)[
+            int(hashlib.sha256(p.encode()).hexdigest(), 16) % len(a.active)] == a.slot])
     if cmd == "explore":
         origin(a.repo)
         return discovery.brief(git, a.slot, a.step, a.sha)
