@@ -258,6 +258,39 @@ class Requests(unittest.TestCase):
             hub.get(1)["labels"] = []
             self.assertEqual([1], [x["number"] for x in f.propose(2, 0, sha, spec("second"))["overlaps"]])
 
+    def test_a_slot_keeps_a_finding_whose_change_it_already_has(self):
+        with fixture() as (f, hub):
+            sha = pf.git("rev-parse", "HEAD")
+            f.draft(t.spec(9, priority="P2"))
+            spec = dict(t.spec(1, priority="P3"), evidence="wrong total", impact="wrong invoice")
+            job = cli("propose", 1, "--sha", sha, "--claim", payload=spec)
+            self.assertEqual((True, 1), (job["claimed"], job["slot"]))
+            self.assertTrue(Path(job["checkout"]["path"]).is_dir())
+            again = cli("propose", 1, "--sha", sha, "--claim", payload=dict(spec, key="other"))
+            self.assertFalse(again["claimed"])
+            self.assertNotIn(pf.WORK, again["labels"])
+
+    def test_urgent_work_goes_before_an_own_finding(self):
+        with fixture() as (f, hub):
+            f.draft(t.spec(9, priority="P0"))
+            spec = dict(t.spec(1), evidence="wrong total", impact="wrong invoice")
+            job = cli("propose", 1, "--sha", pf.git("rev-parse", "HEAD"), "--claim", payload=spec)
+            self.assertEqual((False, "urgent work comes first"), (job["claimed"], job["claim_error"]))
+
+    def test_a_claim_without_its_label_yet_is_not_claimed_again(self):
+        with fixture() as (f, hub):
+            p = f.draft(t.spec(1, priority="P0"))
+            sha = f.advance(hub.get(1), "Claim #1 for slot 2")
+            with self.assertRaisesRegex(pf.Error, "just claiming"):
+                f.claim(1, 1, sha)
+            with patch.object(time, "time", return_value=time.time() + 90):
+                self.assertEqual(1, f.claim(1, 1, sha)["slot"])
+
+    def test_a_failed_local_git_command_does_not_blame_the_connection(self):
+        with patch.object(pf, "cloud", return_value=True):
+            with self.assertRaisesRegex(pf.Error, "Check the folder"):
+                pf.git("rev-parse", "--verify", "no-such-commit")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -172,6 +172,8 @@ def run(*args, cwd=None, data=None, timeout=120):
             status = " HTTP " + code[1] if code else ""
             hint = ("Check the attached repository, GitHub connection and permissions. "
                     "For a local inventory use setup --offline.")
+            if args[0] == "git" and args[1] not in ("fetch", "push", "ls-remote"):
+                hint = "This command needs no connection. Check the folder and that the commit exists there."
             if args[:2] == ("gh", "api") and any("/ccr/" in a for a in args):
                 hint = ("Cloud PR transition not confirmed. Check the PR before retrying. "
                         "If this host lacks the transition route, use a local session.")
@@ -797,7 +799,7 @@ class Factory:
             tree=base["commit"]["tree"]["sha"]))
         self.api("/git/refs", "POST", dict(ref=f"refs/heads/{branch}", sha=commit["sha"]))
 
-    def propose(self, s, step, sha, spec):
+    def propose(self, s, step, sha, spec, keep=False):
         check(s in self.active, "slot is not active")
         check(isinstance(spec, dict) and "event" not in spec, "expected a discovery finding")
         check("question" not in spec,
@@ -808,7 +810,7 @@ class Factory:
                       evidence=require_text(spec.get("evidence"), "evidence", 3000),
                       impact=require_text(spec.get("impact"), "impact", 1000),
                       decision=require_text(spec["decision"], "decision", 3000) if "decision" in spec else "")
-        out = self.draft(spec, source)
+        out = self.draft(spec, source, s if keep else None)
         prs = out.pop("others", None)
         if out["created"]:
             # Another slot may have proposed the same cause under another key a moment ago.
@@ -870,7 +872,7 @@ class Factory:
         check(self.get(n)["state"] == "closed", "close not confirmed")
         return dict(number=n, closed=True, kept=of)
 
-    def draft(self, spec, source=None):
+    def draft(self, spec, source=None, owner=None):
         check(isinstance(spec, dict), "expected JSON object")
         if "failure" in spec:
             spec = self.failure(spec)
@@ -958,7 +960,7 @@ class Factory:
             # at once at least one sees the other.
             others = self.opens(marked=False)
             # Minor work starts in the highest lane. Any free minor lane can take it.
-            selected = max(self.active) if rank == "P3" else load_slot(others, self.active)
+            selected = owner or max(self.active) if owner or rank == "P3" else load_slot(others, self.active)
             labels = [MARK, rank, f"slot:{selected}"]
             if ask or "\n## Open question\n" in pr["body"]:
                 labels.append(ASK)
@@ -1364,7 +1366,18 @@ class Factory:
         self.api("/git/refs/heads/" + branch, "PATCH", dict(sha=child["sha"], force=False))
         return child["sha"]
 
-    def claim(self, n, s, expected, skip=(), testing=()):
+    def being_claimed(self, p, s):
+        """Whether another slot pushed its claim a moment ago and has not set the label yet."""
+        try:
+            git("cat-file", "-e", head(p) + "^{commit}")
+        except Error:
+            fetch("refs/heads/" + p["head"]["ref"])
+        when, _, subject = git("log", "-1", "--format=%ct %s", head(p)).partition(" ")
+        found = re.match(rf"Claim #{p['number']} for slot (\d+) ", subject)
+        return bool(found) and int(found[1]) != s and time.time() - int(when) < 60
+
+    def claim(self, n, s, expected, skip=(), testing=(), own=False):
+        """`own` takes the Draft that this slot has just proposed with the change at hand, ahead of its turn."""
         check(s in self.active, "slot is not active")
         check(not self.finishing, "the run is finishing; submit what you have, claim nothing new")
         p = self.reuse(self.get(n))
@@ -1373,13 +1386,17 @@ class Factory:
         check(draft_job(p), "not an implementation draft")
         prs = self.opens()
         check(vacant(prs, s, testing), "slot already working; inspect unfinished PR")
-        if priority(p) == 3:
+        check(not self.being_claimed(p, s), "another slot is just claiming this PR")
+        if own:
+            check(owner == s, "not proposed for this slot")
+            check(not any(priority(x) == 0 and draft_job(x) for x in prs if x["number"] != n), "urgent work comes first")
+        elif priority(p) == 3:
             lanes = minor_lanes(self.active)
             check(s in lanes and minor_work(prs) < len(lanes), "minor lanes busy")
         # A request can arrive after next, even on a provisional slot that
         # is no longer live. Recompute the same cross-slot order before CAS.
         chosen = plan(prs, s, self.active, skip, testing)
-        if priority(p) != 0 or owner == s:
+        if not own and (priority(p) != 0 or owner == s):
             check(chosen.get("action") == "implement" and chosen.get("number") == n,
                   "assignment changed or higher priority work arrived; PF next now selects "
                   f"{chosen.get('action')} {chosen.get('number') or ''}".rstrip())
@@ -1392,7 +1409,7 @@ class Factory:
             self.guard(n, s, sha, False)
         self.labels(n, add=[WORK])
         try:
-            p = self.exclusive(n, s, priority(p), testing, sha)
+            p = self.exclusive(n, s, None if own else priority(p), testing, sha)
         except RateLimited:
             raise
         except Error:
@@ -1471,6 +1488,7 @@ class Factory:
     def ready(self, n, s, sha, folder, tests, dispatch):
         p = self.guard(n, s, sha, True)
         folder = Path(folder).resolve()
+        check(folder.is_dir(), f"no worktree at {folder}; pass the path that PF checkout returned")
         origin(self.repo, folder)
         check(Path(git("rev-parse", "--show-toplevel", cwd=folder)).resolve() == folder,
               "specify worktree root")
@@ -1748,6 +1766,11 @@ def args():
             continue
         if name == "next":
             cmd.add_argument("--claim", action="store_true", help="claim a selected Draft at once")
+        if name == "propose":
+            cmd.add_argument("--claim", action="store_true",
+                             help="claim the new Draft at once because the tested change is at hand")
+            cmd.add_argument("--testing", action="append", type=int, default=[],
+                             help="own Draft whose tests run in the background now (repeatable)")
         if name in ("next", "claim"):
             cmd.add_argument("--skip", "--refused", action="append", type=int, default=[],
                              help="PR whose merge, review or verification cannot finish now (repeatable)")
@@ -1930,9 +1953,26 @@ def main(a):
             except Error as exc:
                 # Another slot changed the order meanwhile. Choose again.
                 job.update(claimed=False, claim_error=str(exc)[:300])
+                if "just claiming" in str(exc) and not last:
+                    time.sleep(3)  # Then its label shows and the next choice leaves it out.
         return dict(job, active=list(f.active), **capacity())
     if cmd == "propose":
-        return f.propose(a.slot, a.step, a.sha, json.load(sys.stdin))
+        job = f.propose(a.slot, a.step, a.sha, json.load(sys.stdin), a.claim)
+        if not a.claim or not job["created"]:
+            return job
+        if job["overlaps"]:
+            return dict(job, claimed=False, claim_error="compare the overlapping PRs first")
+        try:
+            job.update(f.claim(job["number"], a.slot, job["sha"], testing=a.testing, own=True), claimed=True)
+        except RateLimited:
+            raise
+        except Error as exc:
+            return dict(job, claimed=False, claim_error=str(exc)[:300])
+        try:
+            job["checkout"] = f.checkout(job["number"], a.slot, job["sha"], claimed=job)
+        except (Error, OSError, subprocess.TimeoutExpired) as exc:
+            job["checkout"] = dict(error=str(exc)[:300], retry="PF checkout")
+        return job
     n = a.number
     if cmd == "show":
         return summary(f.get(n))
