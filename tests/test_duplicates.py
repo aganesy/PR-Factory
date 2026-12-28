@@ -157,6 +157,26 @@ class Races(unittest.TestCase):
             f.gate = lambda p: dict(ci="pending", checks=[], ready_id=1, **pf.summary(p))  # No checks start on a conflict.
             self.assertEqual("conflict", f.next(s)["attention"][0]["ci"])
 
+    def test_a_file_changed_on_main_after_the_checks_needs_a_local_test(self):
+        with fixture() as (f, hub):
+            s, sha = self.ready(f, hub)
+            f.gate = lambda p: dict(ci="green", checks=[], ready_id=24, **pf.summary(p))
+            def push(name):
+                Path(name).write_text("main")
+                pf.git("add", "-f", name)
+                pf.git("commit", "-m", name)
+                pf.git("push", "origin", "HEAD:main")
+                return pf.git("rev-parse", "HEAD")
+            hub.ready_at = pf.monitor.iso(int(pf.time.time()) + 1)
+            pf.time.sleep(2.1)  # Git compares whole seconds.
+            push("other.txt")
+            self.assertEqual([], f.changed_since(hub.get(1), hub.ready_at)[0])
+            tip = push("change-1.txt")
+            with self.assertRaisesRegex(pf.Error, f"change-1.txt.*--tested {tip}"):
+                f.merge(1, s, sha)
+            self.assertEqual([], hub.merges)
+            self.assertTrue(f.merge(1, s, sha, tested=tip)["merged"])
+
     def test_rework_keeps_the_pr_for_its_worker(self):
         with fixture() as (f, hub):
             s, sha = self.ready(f, hub)
