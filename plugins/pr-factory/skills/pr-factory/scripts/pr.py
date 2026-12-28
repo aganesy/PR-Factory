@@ -324,7 +324,11 @@ def active_slots(raw):
 
 def mentioned(text):
     """Names of the files a finding is about."""
-    return {x.rsplit("/", 1)[-1] for x in re.findall(r"[\w@()\[\].-]+(?:/[\w@()\[\].-]+)+\.\w{1,5}\b|[\w-]+\.(?:test|spec)\.\w+", text)}
+    return {x.removeprefix("./").lstrip("/") for x in re.findall(r"[\w@()\[\].-]+(?:/[\w@()\[\].-]+)+\.\w{1,5}\b|[\w-]+\.(?:test|spec)\.\w+", text)}
+
+
+def same_file(a, b):
+    return a == b or a.endswith("/" + b) or b.endswith("/" + a)
 
 
 def draft_job(p):
@@ -454,9 +458,10 @@ class Factory:
         self.base = info["default_branch"]
         self.workflow_url = "/actions/workflows/" + WORKFLOW
 
-    def confirm_session(self):
+    def confirm_session(self, grown=False):
         if self.ticket:
-            check(tuple(sessions.check_in(self, self.ticket)) == self.active, "roster changed; refresh")
+            now = tuple(sessions.check_in(self, self.ticket))
+            check(now == self.active or grown and set(self.active) <= set(now), "roster changed; refresh")
 
     def api(self, suffix, method="GET", payload=None):
         return request(f"repos/{self.repo}{suffix}", method, payload)
@@ -600,8 +605,8 @@ class Factory:
             git("merge-base", "--is-ancestor", old, new)
         except Error:
             return False
-        changed = {x.rsplit("/", 1)[-1] for x in git("diff", "--name-only", "--no-renames", old, new).splitlines()}
-        return bool(files) and not files & changed
+        changed = git("diff", "--name-only", "--no-renames", old, new).splitlines()
+        return bool(files) and not any(same_file(x, y) for x in files for y in changed)
 
     def seed(self, branch, key, expected=None, files=frozenset()):
         # A stable ref makes an interrupted create retryable from another session.
@@ -676,7 +681,8 @@ class Factory:
         files = mentioned(text)
         found = []
         for p in self.opens():
-            shared = files & mentioned(p["title"] + " " + (p["body"] or "")) if p["number"] != n else ()
+            theirs = mentioned(p["title"] + " " + (p["body"] or "")) if p["number"] != n else ()
+            shared = {x for x in files if any(same_file(x, y) for y in theirs)}
             if shared and 2 * len(shared) >= len(files):
                 found.append(dict(number=p["number"], title=p["title"], shared=sorted(shared)))
         return found[:5]
@@ -913,6 +919,9 @@ class Factory:
         p = self.get(p["number"])
         if p["state"] != "open" or p["draft"] or tags(p) & MERGE_HOLDS:
             return None
+        if p.get("mergeable") is False:
+            # GitHub starts no pull request workflow on a conflict, so the checks would never tell.
+            return dict(ci="conflict", checks=[], ready_id=None, **summary(p))
         verdict = self.gate(p)
         if verdict["ci"] == "green":
             if settle and p.get("mergeable") is None:
@@ -970,8 +979,8 @@ class Factory:
             check(current.get("mergeable") is not None, "GitHub still computes the merge state; try again after the next task")
             check(current["mergeable"] is True and current.get("mergeable_state") not in ("blocked", "behind"),
                   "not mergeable: conflict or branch rules")
-            # GitHub rejects the request if the head has moved since the checks.
-            self.confirm_session()
+            # GitHub rejects the request if the head has moved since the checks. New slots change nothing here.
+            self.confirm_session(grown=True)
             try:
                 answer = self.api(f"/pulls/{n}/merge", "PUT", dict(sha=sha, merge_method=method))
                 break
@@ -1080,7 +1089,8 @@ class Factory:
         p = self.get(n)
         check(p["state"] == "open" and p["draft"] and slot(p) == s
               and head(p) == expected and SHA.fullmatch(expected),
-              "PR state, head or slot changed; refresh")
+              f"PR state, head or slot changed; refresh. Its head is {head(p)}, slot {slot(p)}, "
+              f"{'draft' if p['draft'] else 'not a draft'}. Pass the head on GitHub, not a local commit")
         if active is not None:
             check((WORK in tags(p)) == active and not tags(p) & {BLOCK, ASK, DEP},
                   "not runnable or already taken")
@@ -1093,7 +1103,11 @@ class Factory:
         branch = p["head"]["ref"]
         message = f"{message} [{secrets.token_hex(8)}]"
         if cloud():
-            child = self.push_child(branch, head(p), message)
+            try:
+                child = self.push_child(branch, head(p), message)
+            except Error:
+                check(head(self.get(p["number"])) == head(p), "another worker took this PR first; run PF next")
+                raise
             self.settle(p["number"], head(p))
             return child
         parent = self.api("/git/commits/" + head(p))
@@ -1354,11 +1368,21 @@ class Factory:
         p = self.get(n)
         check(delegate(p, self.active) == s and p["state"] == "open" and not p["draft"] and head(p) == sha,
               "expected assigned ready PR")
+        # Keep the PR. Released for a moment, another slot would take it.
+        try:
+            self.exclusive(n, s, priority(p))
+            keep = True
+        except RateLimited:
+            raise
+        except Error:
+            keep = False
+        if keep:
+            self.labels(n, add=[WORK, f"slot:{s}"], remove=[f"slot:{slot(p)}"] if slot(p) != s else [])
         self.set_draft(n, True)
         if cloud():
             self.confirm_transition(n, sha, True)
-        self.labels(n, remove=[WORK, REVIEW, WATCH, DISPATCH])
-        return summary(self.get(n))
+        self.labels(n, remove=[REVIEW, WATCH, DISPATCH] + ([] if keep else [WORK]))
+        return dict(claimed=keep, **summary(self.get(n)))
 
     def report(self, n, s, sha, kind, note):
         label = REVIEW if kind == "review" else VERIFY
@@ -1455,6 +1479,8 @@ def args():
             cmd.add_argument("number", type=int)
             cmd.add_argument("key")
             continue
+        if name == "next":
+            cmd.add_argument("--claim", action="store_true", help="claim a selected Draft at once")
         if name in ("next", "claim"):
             cmd.add_argument("--skip", "--refused", action="append", type=int, default=[],
                              help="PR whose merge, review or verification cannot finish now (repeatable)")
@@ -1611,7 +1637,19 @@ def main(a):
         p, warning = f.reconcile(f.get(a.number))
         return dict(pr=summary(p), attention=warning)
     if cmd == "next":
-        return dict(f.next(a.slot, a.step, a.skip, a.testing), active=list(f.active))
+        for last in (False, False, True):
+            job = f.next(a.slot, a.step, a.skip, a.testing)
+            if not a.claim or job["action"] != "implement":
+                break
+            try:
+                job.update(f.claim(job["number"], a.slot, job["sha"], a.skip, a.testing), claimed=True)
+                break
+            except RateLimited:
+                raise
+            except Error as exc:
+                # Another slot changed the order meanwhile. Choose again.
+                job.update(claimed=False, claim_error=str(exc)[:300])
+        return dict(job, active=list(f.active))
     if cmd == "propose":
         return f.propose(a.slot, a.step, a.sha, json.load(sys.stdin))
     n = a.number
@@ -1645,4 +1683,4 @@ if __name__ == "__main__":
     try:
         print(json.dumps(main(args()), ensure_ascii=False, indent=2))
     except (Error, OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
-        sys.exit(f"PR-Factory: {e}")
+        sys.exit(f"PR-Factory FAILED: {e}")

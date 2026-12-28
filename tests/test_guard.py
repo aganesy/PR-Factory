@@ -100,7 +100,7 @@ class Guard(unittest.TestCase):
             self.assertEqual("block", stop(stop_hook_active=True)["decision"])
             self.assertIsNone(stop(last_assistant_message=f"Saved.\n\n{guard.EXIT} the user stopped me"))
             for error in guard.OVER:
-                self.assertIsNone(stop(1, "PR-Factory: " + error))
+                self.assertIsNone(stop(1, "PR-Factory FAILED: " + error))
             # A passing GitHub failure does not idle the worker, a lasting one does not trap it.
             self.assertEqual("block", stop(1, "rate limit")["decision"])
             self.assertIsNone(stop(1, "rate limit", stop_hook_active=True))
