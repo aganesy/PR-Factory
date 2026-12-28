@@ -106,6 +106,18 @@ class Guard(unittest.TestCase):
             self.assertIsNone(stop(1, "rate limit", stop_hook_active=True))
             self.assertIsNone(guard.decide(self.call("/pr-factory:start", "Stop")))
 
+    def test_run_is_checked_from_the_project_wherever_the_worker_went(self):
+        with fixture():
+            args = options()
+            prompt = cli("launch", cli("start", *args)["run"], 1, *args)["prompt"]
+            Path("sub").mkdir()
+            call = dict(self.call(prompt, "Stop"), cwd=str(Path("sub").resolve()))
+            result = subprocess.CompletedProcess([], 0, "", "")
+            with patch.object(guard.subprocess, "run", return_value=result) as run, \
+                    patch.dict(guard.os.environ, CLAUDE_PROJECT_DIR=str(Path.cwd())):
+                guard.decide(call)
+            self.assertEqual(str(Path.cwd()), run.call_args[1]["cwd"])
+
     def test_helper_answers_name_the_end_of_a_run(self):
         with fixture():
             args = options()
