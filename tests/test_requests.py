@@ -214,6 +214,31 @@ class Requests(unittest.TestCase):
                 self.assertNotEqual("recover", f.next(s)["action"])
             self.assertEqual("closed", hub.get(1)["state"])
 
+    def test_minor_lanes_ignore_held_drafts(self):
+        def draft(s, *extra):
+            return dict(draft=True, labels=[dict(name=x) for x in (f"slot:{s}", pf.WORK, "P3", *extra)])
+        prs = [draft(1), draft(2, pf.BLOCK), draft(9)]
+        self.assertEqual(2, pf.minor_work(prs))
+
+    def test_a_single_draft_to_recover_comes_with_its_worktree(self):
+        with fixture() as (f, hub):
+            p = f.draft(t.spec(1))
+            claimed = cli("next", p["slot"], "--claim")
+            job = cli("next", p["slot"], "--claim")
+            self.assertEqual(("recover", True), (job["action"], job["checkout"]["reused"]))
+            self.assertEqual(claimed["checkout"]["path"], job["checkout"]["path"])
+            self.assertEqual(hub.get(1)["body"], job["context"]["body"])
+
+    def test_counted_and_free_requests_are_told_apart(self):
+        ok = 'HTTP/2.0 200 OK\nETag: "a"\n\n1'
+        answers = [subprocess.CompletedProcess([], 0, ok, ""),
+                   subprocess.CompletedProcess([], 1, "HTTP/2.0 304 Not Modified\n\n", "")]
+        with stored(), patch.object(pf, "spent", dict(counted=0, free=0)), \
+                patch.object(subprocess, "run", side_effect=answers):
+            pf.request("url")
+            pf.request("url")
+            self.assertEqual(dict(counted=1, free=1), pf.spent)
+
 
 if __name__ == "__main__":
     unittest.main()

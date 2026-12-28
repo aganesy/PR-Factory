@@ -272,6 +272,7 @@ def pace():
 
 
 store, budget = None, {}
+spent = dict(counted=0, free=0)
 
 
 def cached(path):
@@ -354,6 +355,7 @@ def exchange(path, method, payload):
         fields = {k.strip().lower(): v.strip() for k, _, v in (x.partition(":") for x in headers.splitlines()[1:])}
         if fields.get("x-ratelimit-resource") == "core" and fields.get("x-ratelimit-remaining", "").isdigit():
             budget.update(remaining=int(fields["x-ratelimit-remaining"]), resets=int(fields.get("x-ratelimit-reset", 0)))
+        spent["free" if re.match(r"HTTP/\S+ 304\b", headers) else "counted"] += 1
         if tag and re.match(r"HTTP/\S+ 304\b", headers):
             os.utime(file)
             return body
@@ -463,7 +465,8 @@ def minor_lanes(active):
 
 
 def minor_work(prs):
-    return sum(p["draft"] and WORK in tags(p) and priority(p) == 3 for p in prs)
+    """P3 work in progress, also of an absent slot, whose worker may still be at it. A held Draft occupies no lane."""
+    return sum(p["draft"] and WORK in tags(p) and BLOCK not in tags(p) and priority(p) == 3 for p in prs)
 
 
 def reviewer(pr, active=SLOTS):
@@ -772,6 +775,7 @@ class Factory:
 
     def seed(self, branch, key, expected=None, files=frozenset()):
         # A stable ref makes an interrupted create retryable from another session.
+        self.ahead(["/git/matching-refs/heads/" + branch, "/commits/" + quote(self.base, safe="")])
         refs = self.api("/git/matching-refs/heads/" + branch)
         if any(x["ref"] == f"refs/heads/{branch}" for x in refs):
             tip = self.api("/commits/" + branch)
@@ -1074,7 +1078,7 @@ class Factory:
                        for job in jobs):
                     passed.append(run["name"])
                     break
-        return result("green", *passed) if passed else result("no CI evidence")
+        return result("green", *passed, *(run["name"] for run in candidates)) if passed else result("no CI evidence")
 
     def evidence(self, p):
         """The reads with which `gate` starts."""
@@ -1260,8 +1264,12 @@ class Factory:
             except Error:
                 fetch("refs/heads/" + self.base)
             job = discovery.brief(git, s, step, sha)
+            job["recheck_after"] = monitor.iso(int(time.time()) + 120)
         found = next((p for p in prs if p["number"] == job.get("number")), None)
-        if found and job["action"] in ("implement", "review", "verify", "decide"):
+        if job["action"] == "recover" and len(job["drafts"]) == 1:
+            found = next(p for p in prs if p["number"] == job["drafts"][0]["number"])
+            job["context"] = self.context(found["number"], found)
+        elif found and job["action"] in ("implement", "review", "verify", "decide"):
             job["context"] = self.context(found["number"], found)
         if notices:
             job["attention"] = notices
@@ -1839,6 +1847,14 @@ def main(a):
     if cmd == "next":
         for last in (False, False, True):
             job = f.next(a.slot, a.step, a.skip, a.testing)
+            if a.claim and job["action"] == "recover" and len(job["drafts"]) == 1:
+                draft = job["drafts"][0]
+                try:
+                    job["checkout"] = f.checkout(draft["number"], a.slot, draft["sha"])
+                except RateLimited:
+                    raise
+                except (Error, OSError, subprocess.TimeoutExpired) as exc:
+                    job["checkout"] = dict(error=str(exc)[:300], retry="PF checkout")
             if not a.claim or job["action"] != "implement":
                 break
             try:
@@ -1884,7 +1900,12 @@ def main(a):
 
 
 if __name__ == "__main__":
+    began = monotonic()
     try:
         print(json.dumps(main(args()), ensure_ascii=False, indent=2))
     except (Error, OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
         sys.exit(f"PR-Factory FAILED: {e}")
+    finally:
+        if spent["counted"]:
+            print(f"[{spent['counted']} counted and {spent['free']} free GitHub requests, "
+                  f"{monotonic() - began:.1f} s]", file=sys.stderr)
