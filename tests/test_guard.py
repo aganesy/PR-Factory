@@ -89,8 +89,8 @@ class Guard(unittest.TestCase):
         with fixture():
             args = options()
             prompt = cli("launch", cli("start", *args)["run"], 1, *args)["prompt"]
-            def stop(code=0, error="", **values):
-                result = subprocess.CompletedProcess([], code, "", error)
+            def stop(code=0, error="", output='{"active": [1], "finishing": false}', **values):
+                result = subprocess.CompletedProcess([], code, output, error)
                 with patch.object(guard.subprocess, "run", return_value=result) as run:
                     decision = guard.decide(self.call(prompt, "Stop", **values))
                 if run.called:
@@ -99,6 +99,9 @@ class Guard(unittest.TestCase):
             self.assertEqual("block", stop()["decision"])
             self.assertEqual("block", stop(stop_hook_active=True)["decision"])
             self.assertIsNone(stop(last_assistant_message=f"Saved.\n\n{guard.EXIT} the user stopped me"))
+            finishing = '{\n  "finishing": true\n}'
+            self.assertIn("propose every verified finding", stop(output=finishing)["reason"])
+            self.assertIsNone(stop(output=finishing, stop_hook_active=True))
             for error in guard.OVER:
                 self.assertIsNone(stop(1, "PR-Factory FAILED: " + error))
             # A passing GitHub failure does not idle the worker, a lasting one does not trap it.

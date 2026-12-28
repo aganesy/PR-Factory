@@ -538,6 +538,7 @@ class Factory:
     def __init__(self, repo):
         origin(repo)
         self.early = {}
+        self.finishing = False
         self.repo = repo
         actor = request("user")
         check(isinstance(actor, dict) and actor.get("login"), "cannot verify the GitHub account")
@@ -574,6 +575,23 @@ class Factory:
         with ThreadPoolExecutor(6) as pool:
             self.early.update((path, answer) for path, answer in pool.map(read, paths) if answer)
 
+    def reuse(self, p):
+        """Serve the next read of a PR from this one, read a moment ago. For two reads without a wait between them."""
+        self.early[f"/pulls/{p['number']}"] = monotonic(), p
+        return p
+
+    def coordination(self, n):
+        """The run's Draft, read before every operation. Every push changes a PR's answer, but not that of its issue,
+        which is enough to see a stop or a new roster. The rest is checked again every ten minutes."""
+        key = f"{self.repo} run {n}"
+        known = recall(key)
+        if known and 0 <= time.time() - known["at"] < 600:
+            issue = self.api(f"/issues/{n}")
+            return dict(known["pr"], **{k: issue[k] for k in ("state", "draft", "body", "user")})
+        p = self.api(f"/pulls/{n}")
+        remember(key, dict(at=time.time(), pr=p))
+        return p
+
     def merged(self, n):
         """Merged is final, so ask only until then."""
         if n not in self.landed:
@@ -609,6 +627,7 @@ class Factory:
             p = self.get(n)
             check(head(p) == sha and p["state"] == "open", "head or PR changed during transition")
             if p["draft"] == draft:
+                self.reuse(p)
                 return
         raise Error("transition not confirmed; reconcile the PR and preserve unsent work")
 
@@ -699,10 +718,14 @@ class Factory:
                         yield p
 
     def labels(self, n, add=(), remove=()):
+        current = None
         if add:
-            self.api(f"/issues/{n}/labels", "POST", {"labels": list(add)})
+            answer = self.api(f"/issues/{n}/labels", "POST", {"labels": list(add)})
+            if isinstance(answer, list):
+                current = {x["name"] for x in answer}
         if remove:
-            current = tags(self.api(f"/pulls/{n}"))
+            if current is None:
+                current = tags(self.api(f"/pulls/{n}"))
             for name in sorted(set(remove) & current):
                 self.api(f"/issues/{n}/labels/{quote(name, safe='')}", "DELETE")
 
@@ -733,7 +756,7 @@ class Factory:
             time.sleep(delay)
             p = self.get(n)
             if head(p) != before:
-                return p
+                return self.reuse(p)
 
     def untouched(self, old, new, files):
         """A finding still holds on a newer base if no file that it names has changed since."""
@@ -1139,7 +1162,7 @@ class Factory:
                     raise
                 time.sleep(2)
         check(answer.get("merged"), "merge not confirmed; reconcile the PR")
-        return dict(merged=True, commit=answer["sha"], **summary(self.get(n)))
+        return dict(merged=True, commit=answer["sha"], **summary(dict(current, state="closed")))
 
     def dependency_snapshot(self, prs):
         result = {p["number"]: False for p in prs}
@@ -1224,6 +1247,8 @@ class Factory:
                     notices.append(dict(number=p["number"], error=str(exc)[:300]))
         self.early.clear()  # A claim right after this must see the present state.
         job = dict(green, action="merge") if green else plan(prs, s, self.active, skip, testing)
+        if self.finishing and job["action"] not in ("merge", "recover"):
+            job = dict(action="finish")
         if job["action"] == "discover":
             sha = self.api("/commits/" + quote(self.base, safe=""))["sha"]
             try:
@@ -1231,6 +1256,9 @@ class Factory:
             except Error:
                 fetch("refs/heads/" + self.base)
             job = discovery.brief(git, s, step, sha)
+        found = next((p for p in prs if p["number"] == job.get("number")), None)
+        if found and job["action"] in ("implement", "review", "verify", "decide"):
+            job["context"] = self.context(found["number"], found)
         if notices:
             job["attention"] = notices
         if waiting:
@@ -1271,7 +1299,8 @@ class Factory:
 
     def claim(self, n, s, expected, skip=(), testing=()):
         check(s in self.active, "slot is not active")
-        p = self.get(n)
+        check(not self.finishing, "the run is finishing; submit what you have, claim nothing new")
+        p = self.reuse(self.get(n))
         owner = slot(p)
         self.guard(n, owner, expected, False)
         check(draft_job(p), "not an implementation draft")
@@ -1290,10 +1319,10 @@ class Factory:
         self.confirm_session()
         sha = self.advance(p, f"Claim #{n} for slot {s}")
         self.guard(n, owner, sha, False)
-        check(vacant(self.opens(), s, testing), "slot acquired by another worker")
+        # `exclusive` below looks for a second claim of this slot and undoes this one.
         if owner != s:
             self.labels(n, add=[f"slot:{s}"], remove=[f"slot:{owner}"])
-        self.guard(n, s, sha, False)
+            self.guard(n, s, sha, False)
         self.labels(n, add=[WORK])
         p = self.guard(n, s, sha, True)
         try:
@@ -1313,10 +1342,12 @@ class Factory:
               and (rank != 3 or minor_work(others) < len(minor_lanes(self.active))),
               "concurrent assignment; reconcile before editing")
 
-    def checkout(self, n, s, sha):
-        p = self.guard(n, s, sha, True)
-        self.exclusive(n, s, priority(p))
-        branch = p["head"]["ref"]
+    def checkout(self, n, s, sha, claimed=None):
+        p = None
+        if not claimed:
+            p = self.guard(n, s, sha, True)
+            self.exclusive(n, s, priority(p))
+        branch = claimed["branch"] if claimed else p["head"]["ref"]
         root = Path(git("rev-parse", "--show-toplevel")).resolve()
         if ".pr-factory" in root.parts:
             # Called inside another PR's worktree. Removing that one would delete a nested one with its changes.
@@ -1343,9 +1374,11 @@ class Factory:
             git("merge-base", "--is-ancestor", sha, "HEAD", cwd=folder)
         else:
             git("worktree", "add", "--detach", str(folder), sha)
+        found = dict(path=str(folder), reused=reused, dirty=bool(git("status", "--porcelain", cwd=folder)))
+        if claimed:
+            return found
         self.guard(n, s, sha, True)
-        return dict(path=str(folder), reused=reused,
-                    dirty=bool(git("status", "--porcelain", cwd=folder)), **summary(p))
+        return dict(found, **summary(p))
 
     def handoff(self, n, s, sha, to, note, stopped):
         check(stopped, "confirm previous worker has stopped and its changes are preserved")
@@ -1401,10 +1434,13 @@ class Factory:
         self.set_draft(n, False)
         if cloud():
             self.confirm_transition(n, local, False)
-        self.labels(n, remove=[WORK])
+        fresh = self.get(n)
+        if WORK in tags(fresh):
+            self.labels(self.reuse(fresh)["number"], remove=[WORK])
+            fresh = dict(fresh, labels=[x for x in fresh["labels"] if x["name"] != WORK])
         if dispatch:
             return self.dispatch(n, local)
-        return dict(ci="check repository CI; not dispatched by this command", **summary(self.get(n)))
+        return dict(ci="check repository CI; not dispatched by this command", **summary(fresh))
 
     @staticmethod
     def test_commands(tests, folder, s, n, temp):
@@ -1422,10 +1458,12 @@ class Factory:
             commands.append(argv[0])
         return commands
 
-    def context(self, n):
-        p = self.get(n)
+    def context(self, n, p=None):
         comments = [dict(id=c["id"], body=c.get("body") or "")
                     for c in self.pages(f"/issues/{n}/comments") if monitor.operator(self, c)]
+        if p:
+            return dict(body=p["body"], operator_comments=comments)
+        p = self.get(n)
         return dict(pr=summary(p), body=p["body"], operator_comments=comments)
 
     def notes(self, n):
@@ -1548,8 +1586,12 @@ class Factory:
             check(delegate(p, self.active) == s and p.get("merged_at"), "expected the active verifier")
         url = self.note_once(n, f"{kind} {sha}", f"PR-Factory {kind} · slot {s} · {sha}\n\n"
                            + require_text(note, "report"))
+        if p.get("merged_at"):
+            # Neither the head nor the Draft state of a merged PR changes.
+            self.labels(self.reuse(p)["number"], remove=[label])
+            return dict(report=url, **summary(dict(p, labels=[x for x in p["labels"] if x["name"] != label])))
         check(head(self.get(n)) == sha, "head changed during report; leave pending")
-        if kind == "review" and not p.get("merged_at"):
+        if kind == "review":
             self.labels(n, add=[WATCH])
         self.labels(n, remove=[label])
         fresh = self.get(n)
@@ -1579,6 +1621,7 @@ def args():
     action.add_argument("--activate", type=active_slots)
     action.add_argument("--activate-joined", action="store_true")
     action.add_argument("--retire", type=int, choices=EVERY)
+    action.add_argument("--drain", action="store_true", help="let workers submit what they have before a stop")
     action.add_argument("--stop", action="store_true")
     ctl.add_argument("--stopped", action="store_true")
     for name in ("target", "setup", "status", "start", "launch", "draft", "answer", "next", "explore", "share", "propose", "claim",
@@ -1697,7 +1740,7 @@ def main(a):
         return sessions.control(f, a)
     if cmd == "join":
         check(not getattr(a, "worker", None), "use the original ticket to join")
-        return dict(active=sessions.check_in(f, a.ticket, join=True))
+        return dict(active=sessions.check_in(f, a.ticket, join=True), finishing=f.finishing)
     if getattr(a, "worker", None):
         check(cmd not in ("start", "launch", "setup", "handoff"), "launcher only")
         _, worker_slot, _, _ = sessions.ticket_parts(a.worker)
@@ -1796,6 +1839,10 @@ def main(a):
                 break
             try:
                 job.update(f.claim(job["number"], a.slot, job["sha"], a.skip, a.testing), claimed=True)
+                try:
+                    job["checkout"] = f.checkout(job["number"], a.slot, job["sha"], claimed=job)
+                except (Error, OSError, subprocess.TimeoutExpired) as exc:
+                    job["checkout"] = dict(error=str(exc)[:300], retry="PF checkout")
                 break
             except RateLimited:
                 raise

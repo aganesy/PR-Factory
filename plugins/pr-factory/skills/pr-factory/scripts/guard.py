@@ -23,6 +23,9 @@ CONTINUE = ("This PR-Factory run is still open and nobody restarts an idle worke
             "between tasks. Continue now with PF next, or with PF explore while you are not active yet. "
             f"Only if the user or the launcher told you to stop, or access or quota is gone, save your work and end your "
             f"last message with a line '{EXIT} REASON'.")
+FINISH = ("This PR-Factory run is finishing. Before you exit, propose every verified finding that you have not submitted, "
+          "commit and push unsent work to its Draft, and attach a patch without a claimed Draft as a comment on its Draft. "
+          "See finish in references/worker.md. If nothing is left, end now.")
 
 
 def before_tool(call):
@@ -54,6 +57,8 @@ def on_stop(call, prompt):
                             capture_output=True, text=True, timeout=45)
     if result.returncode and (any(x in result.stderr for x in OVER) or call.get("stop_hook_active")):
         return None
+    if not result.returncode and '"finishing": true' in result.stdout:
+        return None if call.get("stop_hook_active") else dict(decision="block", reason=FINISH)
     return dict(decision="block", reason=CONTINUE)
 
 
