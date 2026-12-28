@@ -147,6 +147,9 @@ class GitHub:
         parts = path.strip("/").split("/")
         n = int(parts[1])
         p = self.get(n)
+        if parts[0] == "issues" and len(parts) == 2:
+            assert method == "GET"
+            return {k: p[k] for k in ("number", "state", "draft", "body", "user", "labels", "title")}
         if parts[0] == "pulls" and len(parts) == 2:
             if method == "PATCH":
                 assert set(data) <= {"body", "state"}
@@ -175,6 +178,7 @@ class GitHub:
             else:
                 names.remove(unquote(parts[3]))
             p["labels"] = [{"name": x} for x in sorted(names)]
+            return p["labels"]
         elif action == "comments":
             if method == "GET":
                 return [dict(id=i, html_url=f"comment-{i}", body=body, user={"login": ME},

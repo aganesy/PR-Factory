@@ -80,8 +80,8 @@ def size(f, n):
     return len(read(f, n)["generation"])
 
 
-def read(f, n, any_skill=False):
-    p = f.api(f"/pulls/{n}")
+def read(f, n, any_skill=False, quick=False):
+    p = f.coordination(n) if quick else f.api(f"/pulls/{n}")
     require(p["state"] == "open" and p["draft"] and p["user"]["login"] == f.me
             and p["base"]["ref"] == f.base and p["head"]["ref"] == BRANCH
             and (p["head"]["repo"] or {}).get("full_name", "").lower() == f.repo.lower()
@@ -127,7 +127,8 @@ def ticket_parts(ticket):
 
 def check_in(f, ticket, join=False):
     n, slot, generation, token = ticket_parts(ticket)
-    data = read(f, n)
+    data = read(f, n, quick=True)
+    f.finishing = bool(data.get("finishing"))
     require(slot in roster(data) and data["generation"][slot - 1] == generation, "retired session")
     key = str(slot)
     if join:
@@ -150,6 +151,11 @@ def control(f, a):
         f.api(f"/pulls/{n}", "PATCH", {"state": "closed", "body": body(data)})
         require(f.api(f"/pulls/{n}")["state"] == "closed", "stop not confirmed")
         return dict(run=n, stopped=True, confirm_host_exits=True)
+    if getattr(a, "drain", False):
+        data["finishing"] = True
+        f.api(f"/pulls/{n}", "PATCH", dict(body=body(data)))
+        require(read(f, n) == data, "drain not confirmed")
+        return dict(run=n, finishing=True, active=active(data))
     launched, joined = receipts(f, n, data)
     waiting = []
     if getattr(a, "activate_joined", False):
@@ -252,6 +258,7 @@ def printed(git, prompt, cwd=None):
 def submit(f, a, git, prompt, sha, env):
     n, s = a.run, a.slot
     data = read(f, n)
+    require(not data.get("finishing"), "the run is finishing; start a new one")
     host = data["host"]
     require(host == a.sessions and data["policy"] == policy(a), "launch options changed")
     require(s in roster(data), "slot outside this run; start with more --workers")

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from operational import fixture, claim_and_edit, pf, t
+from test_sessions import cli, launch, options
 import monitor
 
 
@@ -124,6 +125,78 @@ class Requests(unittest.TestCase):
             self.assertEqual(len(f.seen), len(found["follow"]), "a run after the window is left out")
         self.assertEqual(calls[0], calls[1])
         self.assertEqual(5, len(calls[0]))
+
+    def test_a_worker_sees_a_stop_and_a_new_roster_without_reading_the_pr_again(self):
+        with fixture() as (f, hub), stored(), counted(hub) as seen:
+            args = options()
+            n = cli("start", *args)["run"]
+            tickets = [launch(n, s, args) for s in (1, 2)]
+            for ticket in tickets:
+                cli("join", ticket)
+            cli("sessions", n, "--activate", "1")
+            self.assertEqual([1], cli("--worker", tickets[0], "next", 1)["active"])
+            seen.clear()
+            self.assertEqual([1], cli("--worker", tickets[0], "next", 1)["active"])
+            self.assertNotIn(("GET", f"repos/{t.REPO}/pulls/{n}"), seen)
+            cli("sessions", n, "--activate", "1,2")
+            self.assertEqual([1, 2], cli("--worker", tickets[0], "next", 1)["active"])
+            for change in (dict(draft=False), dict(draft=True, state="closed")):
+                hub.pulls[n].update(change)
+                with self.assertRaisesRegex(ValueError, "session stopped"):
+                    cli("--worker", tickets[0], "next", 1)
+
+    def test_a_finishing_run_lets_workers_submit_but_not_begin(self):
+        with fixture() as (f, hub):
+            args = options()
+            n = cli("start", *args)["run"]
+            ticket = launch(n, 1, args)
+            cli("join", ticket)
+            cli("sessions", n, "--activate", "1")
+            p = cli("draft", payload=t.spec(1))
+            self.assertEqual("implement", cli("--worker", ticket, "next", 1)["action"])
+            self.assertTrue(cli("sessions", n, "--drain")["finishing"])
+            self.assertEqual("finish", cli("--worker", ticket, "next", 1, "--claim")["action"])
+            self.assertTrue(cli("join", ticket)["finishing"])
+            with self.assertRaisesRegex(pf.Error, "finishing"):
+                cli("--worker", ticket, "claim", p["number"], 1, p["sha"])
+            finding = dict(t.spec(2), evidence="See app.txt:1", impact="A user waits")
+            sha = pf.git("rev-parse", "HEAD")
+            self.assertTrue(cli("--worker", ticket, "propose", 1, "--sha", sha, "--round", 0, payload=finding)["number"])
+            with self.assertRaisesRegex(ValueError, "finishing"):
+                launch(n, 2, args)
+            self.assertTrue(cli("sessions", n, "--stop")["stopped"])
+
+    def test_one_call_selects_claims_checks_out_and_describes(self):
+        with fixture() as (f, hub):
+            p = f.draft(t.spec(1))
+            f.comment(1, "Keep the old name")
+            job = cli("next", p["slot"], "--claim")
+            self.assertTrue(job["claimed"])
+            self.assertEqual(job["sha"], pf.git("rev-parse", "HEAD", cwd=job["checkout"]["path"]))
+            self.assertEqual(hub.get(1)["body"], job["context"]["body"])
+            self.assertIn("Keep the old name", [c["body"] for c in job["context"]["operator_comments"]])
+            again = f.checkout(1, p["slot"], job["sha"])
+            self.assertEqual((job["checkout"]["path"], True), (again["path"], again["reused"]))
+
+    def test_a_failed_checkout_keeps_the_claim(self):
+        with fixture() as (f, hub):
+            p = f.draft(t.spec(1))
+            with patch.object(pf.Factory, "checkout", side_effect=pf.Error("disk full")):
+                job = cli("next", p["slot"], "--claim")
+            self.assertTrue(job["claimed"])
+            self.assertEqual("disk full", job["checkout"]["error"])
+            self.assertIn(pf.WORK, pf.tags(hub.get(1)))
+
+    def test_verifying_a_merged_pr_reads_it_once(self):
+        with fixture() as (f, hub), counted(hub) as seen:
+            p = f.draft(t.spec(1))
+            hub.merge(1)
+            f.labels(1, add=[pf.VERIFY])
+            seen.clear()
+            done = f.report(1, p["slot"], p["sha"], "verify", "Repeated the failure")
+            self.assertEqual(1, seen.count(("GET", f"repos/{t.REPO}/pulls/1")))
+            self.assertNotIn(pf.VERIFY, done["labels"])
+            self.assertNotIn(pf.VERIFY, pf.tags(hub.get(1)))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 {
   "name": "pr-factory",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Start five to ten independent sessions to inspect a repository continuously, open focused draft PRs and implement verified improvements. Accept user requests in parallel.",
   "author": {
     "name": "aganesy",
