@@ -4,7 +4,7 @@ Complete the [worker handshake](sessions.md#worker-handshake). Keep the `--worke
 
 ## Unattended calls
 
-Nobody watches a worker, so one approval card stops the slot until the launcher finds it. In Claude Code's Accept edits mode most shell commands run without one. These raise a card:
+Nobody watches a worker, so one approval card stops the slot until the launcher finds it. Where the project has the [approval card hook](sessions.md#approval-cards), it refuses such a call instead. In Claude Code's Accept edits mode most shell commands run without a card. These raise one:
 
 - Connector and session tools such as `send_message`. Put reports in the final text of a turn or on the PR. The launcher reads both.
 - Question tools such as `AskUserQuestion`.
