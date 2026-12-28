@@ -231,7 +231,7 @@ def staged(git, run, base, folder, count, existing, repo):
                     f"{name} may only add the missing rule and hooks from PF setup")
             require(present.startswith("100644 "), "only regular files allowed")
             continue
-        require(re.fullmatch(r"\.github/(workflows/[^/]+\.ya?ml|pr-factory/[\w./-]+\.(sh|md))", name),
+        require(re.fullmatch(r"\.github/(workflows/[^/]+\.ya?ml|pr-factory/([\w./-]+\.(sh|md)|limits\.json))", name),
                 f"unexpected setup path: {name}")
         mode = git("ls-tree", tree, "--", name, cwd=folder)
         require(not mode or mode.startswith(("100644 ", "100755 ")), "only regular files allowed")

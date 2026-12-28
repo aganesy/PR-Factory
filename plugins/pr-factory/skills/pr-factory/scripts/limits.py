@@ -101,6 +101,19 @@ def chosen(args, files):
     return found if given else files
 
 
+def refused(argv, folder):
+    """Project commands that start broad tests by themselves, as patterns in .github/pr-factory/limits.json."""
+    for parent in (Path(folder).resolve(), *Path(folder).resolve().parents):
+        path = parent / ".github/pr-factory/limits.json"
+        if path.is_file():
+            line = " ".join(argv)
+            return next((f"the project lists this command as a broad test run ({x})"
+                         for x in json.loads(path.read_text(encoding="utf-8"))["refuse"] if re.match(x, line)), None)
+        if (parent / ".git").exists():
+            return None
+    return None
+
+
 def broad(name, args, files):
     if name in ("vitest", "playwright", "unittest", "jest") and args[:1] and args[0] in ("run", "test", "discover"):
         args = args[1:]
@@ -128,7 +141,7 @@ def full_suite(text, folder, tracked, depth=0):
     known = scripts(folder)
     for argv in shell(text):
         name, args = runner(argv)
-        reason = broad(name, args, files) if name else None
+        reason = refused(argv, folder) or (broad(name, args, files) if name else None)
         if not name and argv[:2] == ["go", "test"] and "./..." in argv and "-run" not in argv:
             reason = "go test would run every package"
         if not reason and depth < 3:

@@ -322,6 +322,11 @@ def active_slots(raw):
     return tuple(sorted(values))
 
 
+def mentioned(text):
+    """Names of the files a finding is about."""
+    return {x.rsplit("/", 1)[-1] for x in re.findall(r"[\w@()\[\].-]+(?:/[\w@()\[\].-]+)+\.\w{1,5}\b|[\w-]+\.(?:test|spec)\.\w+", text)}
+
+
 def draft_job(p):
     return (p["draft"] and slot(p) and priority(p) is not None
             and not tags(p) & {ASK, BLOCK, DEP, WORK}
@@ -619,10 +624,68 @@ class Factory:
                       evidence=require_text(spec.get("evidence"), "evidence", 3000),
                       impact=require_text(spec.get("impact"), "impact", 1000),
                       decision=require_text(spec["decision"], "decision", 3000) if "decision" in spec else "")
-        return self.draft(spec, source)
+        out = self.draft(spec, source)
+        if out["created"]:
+            # Another slot may have proposed the same cause under another key a moment ago.
+            out["overlaps"] = self.overlaps(out["number"], " ".join(str(spec.get(k, "")) for k in
+                                                                 ("title", "goal", "done", "evidence")))
+        return out
+
+    def failure(self, spec):
+        """Slots that see the same scheduled failure at once get one branch, whatever words they choose."""
+        found = spec["failure"]
+        check(isinstance(found, dict) and set(found) == {"test", "sha"} and isinstance(found["test"], str)
+              and re.fullmatch(r"[0-9a-f]{40}", str(found["sha"])),
+              "failure takes the path of the failed test file and the full head SHA of the failed run")
+        path = found["test"].strip().removeprefix("./")
+        try:
+            git("cat-file", "-e", found["sha"] + "^{commit}")
+        except Error:
+            fetch(found["sha"])
+        check(path and git("ls-tree", "--full-tree", "--name-only", found["sha"], "--", path) == path,
+              "failure.test is no file of that commit")
+        return dict(spec, fix=True, key="failure-" + hashlib.sha256(path.encode()).hexdigest()[:16])
+
+    def fixed_since(self, pr, sha):
+        """The failed run did not contain the merged fix yet, so it is no new failure."""
+        for c in self.notes(pr["number"]):
+            other = re.match(r"<!-- pr-factory duplicate (\d+) -->", c["body"])
+            if other:
+                pr = self.get(int(other[1]))
+                if pr["state"] == "open":
+                    return True
+        if not pr.get("merged_at"):
+            return False
+        merge = self.get(pr["number"])["merge_commit_sha"]
+        return self.api(f"/compare/{merge}...{sha}")["status"] not in ("ahead", "identical")
+
+    def overlaps(self, n, text):
+        files = mentioned(text)
+        found = []
+        for p in self.opens():
+            shared = files & mentioned(p["title"] + " " + (p["body"] or "")) if p["number"] != n else ()
+            if shared and 2 * len(shared) >= len(files):
+                found.append(dict(number=p["number"], title=p["title"], shared=sorted(shared)))
+        return found[:5]
+
+    def duplicate(self, n, s, of):
+        """Close an unstarted Draft in favor of the PR that covers the same cause."""
+        p, kept = self.get(n), self.get(of)
+        check(self.managed(p) and p["state"] == "open" and p["draft"] and WORK not in tags(p)
+              and p["changed_files"] == 0, "only an unstarted Draft can be closed as a duplicate")
+        check(self.managed(kept) and n != of and (kept["state"] == "open" or kept.get("merged_at")),
+              "the other PR is neither open nor merged")
+        check(kept.get("merged_at") or of < n or WORK in tags(kept) or not kept["draft"],
+              "keep the older Draft and close the newer one")
+        self.note_once(n, f"duplicate {of}", f"Closed by slot {s} as a duplicate of #{of}.")
+        self.api(f"/pulls/{n}", "PATCH", dict(state="closed"))
+        check(self.get(n)["state"] == "closed", "close not confirmed")
+        return dict(number=n, closed=True, kept=of)
 
     def draft(self, spec, source=None):
         check(isinstance(spec, dict), "expected JSON object")
+        if "failure" in spec:
+            spec = self.failure(spec)
         key = spec.get("key")
         check(isinstance(key, str) and KEY.fullmatch(key), "invalid request key")
         check(not key.startswith("setup-"), "reserved setup branch")
@@ -647,7 +710,8 @@ class Factory:
         check("\n" not in title and "\r" not in title, "single-line title required")
         branch = PREFIX + key
         pr = self.by_branch(branch)
-        if source and pr and self.managed(pr):
+        failed = (spec.get("failure") or {}).get("sha")
+        if source and pr and self.managed(pr) and not (failed and pr["state"] == "closed"):
             # Discoveries sharing a key converge even when workers use different prose.
             # Repeated observation alone is never evidence of a new regression.
             return dict(created=False, duplicate=True, **summary(pr))
@@ -656,7 +720,7 @@ class Factory:
         # occurrence always resolves to the same branch, including after a crash.
         while spec.get("fix") and pr and pr["state"] == "closed":
             check(self.managed(pr), "unexpected closed PR for fix")
-            if event and self.has_event(pr, event):
+            if event and self.has_event(pr, event) or failed and self.fixed_since(pr, failed):
                 return dict(created=False, handled=True, **summary(pr))
             previous = pr["number"]
             suffix = f"-again-{previous}"
@@ -664,6 +728,10 @@ class Factory:
             key_part = key if len(key + suffix) <= 80 else key[:80-len(suffix)-13] + "-" + digest
             branch = PREFIX + key_part + suffix
             pr = self.by_branch(branch)
+        if failed and pr and self.managed(pr):
+            if event and not self.has_event(pr, event):
+                self.note_once(pr["number"], "event " + event, "Detected again · " + goal)
+            return dict(created=False, duplicate=True, **summary(pr))
         created = False
         if not pr:
             for dep in depends:
@@ -1287,14 +1355,15 @@ def args():
     ctl.add_argument("number", type=int)
     action = ctl.add_mutually_exclusive_group()
     action.add_argument("--activate", type=active_slots)
+    action.add_argument("--activate-joined", action="store_true")
     action.add_argument("--retire", type=int, choices=EVERY)
     action.add_argument("--stop", action="store_true")
     ctl.add_argument("--stopped", action="store_true")
     for name in ("target", "setup", "status", "start", "launch", "draft", "answer", "next", "explore", "propose", "claim",
                  "checkout", "handoff", "ready", "merge", "refuse", "decide", "dispatch", "review", "verify",
-                 "rework", "scan", "show", "context", "feedback", "seen", "reconcile", "block", "unblock"):
+                 "rework", "duplicate", "scan", "show", "context", "feedback", "seen", "reconcile", "block", "unblock"):
         cmd = sub.add_parser(name)
-        if name in ("next", "propose", "claim", "handoff", "review", "verify", "ready", "merge", "refuse", "rework"):
+        if name in ("next", "propose", "claim", "handoff", "review", "verify", "ready", "merge", "refuse", "rework", "duplicate"):
             cmd.add_argument("--active", type=active_slots, default=SLOTS)
         if name == "setup":
             mode = cmd.add_mutually_exclusive_group()
@@ -1357,6 +1426,9 @@ def args():
             continue
         if name != "dispatch":
             cmd.add_argument("slot", type=int, choices=EVERY)
+        if name == "duplicate":
+            cmd.add_argument("of", type=int, help="PR that already covers the same cause")
+            continue
         cmd.add_argument("sha")
         if name == "handoff":
             cmd.add_argument("to", type=int, choices=EVERY)
@@ -1496,6 +1568,8 @@ def main(a):
         return f.hold(n, cmd == "unblock", sys.stdin.read())
     if cmd == "answer":
         return f.answer(n, sys.stdin.read())
+    if cmd == "duplicate":
+        return f.duplicate(n, a.slot, a.of)
     if cmd == "decide":
         return f.decide(n, sys.stdin.read())
     if cmd == "dispatch":

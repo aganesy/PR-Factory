@@ -43,7 +43,7 @@ The hook has no effect on a host that does not load it. There the user sees one 
 1. Prepare the change as a PR and let its checks pass while the run continues. Never merge new skill files under a live run. Workers that update their checkout would be locked out.
 2. Close the run with `PF sessions N --stop`. The new version can close a run of the old one. Merge the PR.
 3. Confirm that every worker has saved its work and exited. Meanwhile start the new run on the new default SHA and create its sessions. They only investigate until activated.
-4. Activate each slot as soon as the previous session of the same number has exited. Do not hold the others back, and do not end your turn while a joined slot is inactive. The slots recover the `working` Drafts of the previous run.
+4. Once the new slots have joined, run `PF sessions N --activate-joined`. Closing the old run already fenced its workers, so only slots in `confirm_exit` wait, because an earlier worker of that number may hold unsent work on a claimed Draft. Confirm that this worker has exited, then add the slot with `--activate`. Do not end your turn while `inactive` lists a slot. The slots recover the `working` Drafts of the previous run.
 
 ## Worker handshake
 
