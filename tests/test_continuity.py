@@ -304,5 +304,6 @@ class Continuity(unittest.TestCase):
             hub.runs.append(dict(display_title=f"PF static #1 @ {p['sha']} ready 24",
                                  actor=dict(login=t.ME), html_url="run", conclusion="failure"))
             self.assertEqual(f.next(2, 0)["attention"][0]["ci"], "failed")
-            f.rework(1, 2, p["sha"])
-            self.assertEqual(f.next(2, 0)["action"], "implement")
+            self.assertTrue(f.rework(1, 2, p["sha"])["claimed"])
+            job = f.next(2, 0)
+            self.assertEqual((job["action"], job["drafts"][0]["slot"]), ("recover", 2))

@@ -147,6 +147,62 @@ class Timing(unittest.TestCase):
         self.assertEqual(sorted(paths), sorted(found))
 
 
+class Races(unittest.TestCase):
+    ready = Timing.ready
+
+    def test_conflict_is_named_before_any_check_ran(self):
+        with fixture() as (f, hub):
+            s, sha = self.ready(f, hub)
+            hub.pulls[1]["mergeable"] = False
+            f.gate = lambda p: self.fail("no checks start on a conflict")
+            self.assertEqual("conflict", f.next(s)["attention"][0]["ci"])
+
+    def test_rework_keeps_the_pr_for_its_worker(self):
+        with fixture() as (f, hub):
+            s, sha = self.ready(f, hub)
+            self.assertTrue(f.rework(1, s, sha)["claimed"])
+            other = next(x for x in pf.SLOTS if x != s)
+            with self.assertRaisesRegex(pf.Error, "already taken"):
+                f.claim(1, other, sha)
+            self.assertEqual("recover", f.next(s)["action"])
+
+    def test_next_claims_and_chooses_again_after_a_lost_race(self):
+        with fixture() as (f, hub):
+            sha = pf.git("rev-parse", "HEAD")
+            s = f.propose(1, 0, sha, suggestion(1))["slot"]
+            real, calls = pf.Factory.claim, []
+            def claim(self, *a):
+                calls.append(a)
+                if len(calls) == 1:
+                    raise pf.Error("another worker took this PR first")
+                return real(self, *a)
+            with patch.object(pf.Factory, "claim", claim):
+                job = cli("next", s, "--claim")
+            self.assertTrue(job["claimed"] and len(calls) == 2)
+            self.assertEqual(hub.get(1)["head"]["sha"], job["sha"])
+            self.assertIn(pf.WORK, job["labels"])
+
+    def test_same_file_name_elsewhere_is_no_overlap(self):
+        with fixture() as (f, hub):
+            sha = pf.git("rev-parse", "HEAD")
+            f.propose(1, 0, sha, dict(suggestion(1), evidence="See src/a/page.tsx:3"))
+            for path, numbers in (("src/b/page.tsx", []), ("./src/a/page.tsx", [1]), ("a/page.tsx", [1])):
+                out = f.propose(1, 0, sha, dict(suggestion(len(hub.pulls) + 1), evidence=f"See {path}:9"))
+                self.assertEqual(numbers, [x["number"] for x in out["overlaps"] if x["number"] == 1], path)
+            self.assertEqual({".github/workflows/a.yml"}, pf.mentioned("in .github/workflows/a.yml"))
+
+    def test_merge_survives_new_slots_but_not_a_lost_one(self):
+        with fixture() as (f, hub):
+            f.ticket, f.active = "t", (1, 2)
+            for now, error in (((1, 2, 3), False), ((1, 3), True)):
+                with patch.object(pf.sessions, "check_in", return_value=now):
+                    if error:
+                        self.assertRaises(pf.Error, f.confirm_session, True)
+                    else:
+                        f.confirm_session(True)
+                    self.assertRaises(pf.Error, f.confirm_session)
+
+
 class Commands(unittest.TestCase):
     def test_quoted_operators_are_text(self):
         files = [f"tests/test_{i}.py" for i in range(200)]
