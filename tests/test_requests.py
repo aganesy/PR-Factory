@@ -239,6 +239,25 @@ class Requests(unittest.TestCase):
             pf.request("url")
             self.assertEqual(dict(counted=1, free=1), pf.spent)
 
+    def test_a_pr_whose_checks_run_is_not_read_again(self):
+        with fixture() as (f, hub):
+            p = f.ready(*claim_and_edit(f, hub, f.draft(t.spec(1))))
+            hub.pulls[1]["labels"] = [x for x in hub.pulls[1]["labels"] if x["name"] != pf.DISPATCH]
+            for names, reads in ((["tests"], 0), ([], 1)):
+                f.gate = lambda p: dict(ci="pending", checks=names, ready_id=1, **pf.summary(p))
+                with counted(hub) as seen:
+                    self.assertEqual([1], [x["number"] for x in f.next(p["slot"])["waiting_for_ci"]])
+                self.assertEqual(reads, sum(x[1].endswith("/pulls/1") for x in seen))
+
+    def test_two_proposals_at_once_see_each_other_before_either_has_labels(self):
+        with fixture() as (f, hub):
+            sha = pf.git("rev-parse", "HEAD")
+            def spec(key):
+                return dict(t.spec(1), key=key, evidence="src/a.py drops the last row", impact="wrong total")
+            f.propose(1, 0, sha, spec("first"))
+            hub.get(1)["labels"] = []
+            self.assertEqual([1], [x["number"] for x in f.propose(2, 0, sha, spec("second"))["overlaps"]])
+
 
 if __name__ == "__main__":
     unittest.main()

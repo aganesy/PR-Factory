@@ -154,7 +154,7 @@ class Races(unittest.TestCase):
         with fixture() as (f, hub):
             s, sha = self.ready(f, hub)
             hub.pulls[1]["mergeable"] = False
-            f.gate = lambda p: self.fail("no checks start on a conflict")
+            f.gate = lambda p: dict(ci="pending", checks=[], ready_id=1, **pf.summary(p))  # No checks start on a conflict.
             self.assertEqual("conflict", f.next(s)["attention"][0]["ci"])
 
     def test_rework_keeps_the_pr_for_its_worker(self):

@@ -672,9 +672,9 @@ class Factory:
         check(slot(p) and priority(p) is not None, "ambiguous slot or priority")
         return p
 
-    def opens(self):
+    def opens(self, marked=True):
         return [p for p in self.pages("/pulls", state="open", base=self.base)
-                if self.managed(p)]
+                if self.managed(p, marked)]
 
     def status(self):
         opened = self.opens()
@@ -809,9 +809,10 @@ class Factory:
                       impact=require_text(spec.get("impact"), "impact", 1000),
                       decision=require_text(spec["decision"], "decision", 3000) if "decision" in spec else "")
         out = self.draft(spec, source)
+        prs = out.pop("others", None)
         if out["created"]:
             # Another slot may have proposed the same cause under another key a moment ago.
-            out["overlaps"] = self.overlaps(out["number"], " ".join(str(spec.get(k, "")) for k in
+            out["overlaps"] = self.overlaps(prs, out["number"], " ".join(str(spec.get(k, "")) for k in
                                                                  ("title", "goal", "done", "evidence")))
         return out
 
@@ -843,10 +844,11 @@ class Factory:
         merge = self.get(pr["number"])["merge_commit_sha"]
         return self.api(f"/compare/{merge}...{sha}")["status"] not in ("ahead", "identical")
 
-    def overlaps(self, n, text):
+    @staticmethod
+    def overlaps(prs, n, text):
         files = mentioned(text)
         found = []
-        for p in self.opens():
+        for p in prs:
             theirs = mentioned(p["title"] + " " + (p["body"] or "")) if p["number"] != n else ()
             shared = {x for x in files if any(same_file(x, y) for y in theirs)}
             if shared and 2 * len(shared) >= len(files):
@@ -949,11 +951,14 @@ class Factory:
               and (goal in pr["body"] or repeated) and done in pr["body"] and depends == deps(pr)
               and (not ask or ask in pr["body"]), "key collision; inspect existing PR")
         n = pr["number"]
+        others = None
         if MARK not in tags(pr):
             check(pr["state"] == "open" and pr["draft"], "existing PR already closed or ready")
-            self.api(f"/issues/{n}/assignees", "POST", {"assignees": [self.me]})
+            # Read after the create and with PRs that have no labels yet, so that of two slots that propose the same
+            # at once at least one sees the other.
+            others = self.opens(marked=False)
             # Minor work starts in the highest lane. Any free minor lane can take it.
-            selected = max(self.active) if rank == "P3" else load_slot(self.opens(), self.active)
+            selected = max(self.active) if rank == "P3" else load_slot(others, self.active)
             labels = [MARK, rank, f"slot:{selected}"]
             if ask or "\n## Open question\n" in pr["body"]:
                 labels.append(ASK)
@@ -961,15 +966,18 @@ class Factory:
                 labels.append(DEP)
             if spec.get("fix"):
                 labels.append(VERIFY)
-            self.labels(n, add=labels)
+            issue = self.api(f"/issues/{n}", "PATCH", dict(assignees=[self.me], labels=sorted(tags(pr) | set(labels))))
+            current = dict(pr, **{k: issue[k] for k in ("labels", "assignees", "state")})
+            check(set(labels) <= tags(current), "GitHub did not set the labels; retry the proposal")
         elif spec.get("fix") and pr["state"] == "open" and VERIFY not in tags(pr):
             self.labels(n, add=[VERIFY])
-        current = self.get(n)
+        if others is None:
+            current = self.get(n)
         check(any(u["login"] == self.me for u in current.get("assignees", [])),
               "verify Assignees on the PR; GitHub did not assign the operator")
         if event and not self.has_event(current, event):
             self.note_once(n, "event " + event, "Detected again · " + goal)
-        return dict(created=created, **summary(current))
+        return dict(created=created, **(dict(others=others) if source else {}), **summary(current))
 
     def has_event(self, p, event):
         marker = f"<!-- pr-factory event {event} -->"
@@ -1093,13 +1101,21 @@ class Factory:
             time.sleep(delay)
 
     def mergeable(self, p, settle=True, fresh=False):
-        p = p if fresh else self.get(p["number"])
+        early = None
+        if not fresh:
+            if p["state"] == "open" and not p["draft"] and not tags(p) & MERGE_HOLDS:
+                early = self.gate(p)
+                if early["ci"] == "pending" and early["ready_id"] and early["checks"]:
+                    # Checks run, so a conflict can wait until they are over. Every push changes the answer for a PR,
+                    # which makes reading it for each waiting PR expensive.
+                    return early
+            p = self.get(p["number"])
         if p["state"] != "open" or p["draft"] or tags(p) & MERGE_HOLDS:
             return None
         if p.get("mergeable") is False:
             # GitHub starts no pull request workflow on a conflict, so the checks would never tell.
             return dict(ci="conflict", checks=[], ready_id=None, **summary(p))
-        verdict = self.gate(p)
+        verdict = early if early and early["sha"] == head(p) else self.gate(p)
         if verdict["ci"] == "green":
             if settle and p.get("mergeable") is None:
                 p = self.settled(p["number"])
@@ -1229,7 +1245,7 @@ class Factory:
         mine = [p for p in prs if p["state"] == "open" and not p["draft"] and slot(p)
                 and delegate(p, self.active) == s and p["number"] not in skip
                 and not tags(p) & (MERGE_HOLDS | {DISPATCH})][:10]
-        self.ahead([x for p in mine for x in [f"/pulls/{p['number']}", *self.evidence(p)]])
+        self.ahead([x for p in mine for x in self.evidence(p)])
         notices, green, waiting = [], None, []
         for i, p in enumerate(prs):
             if not p["draft"] and slot(p) and delegate(p, self.active) == s:
@@ -1277,8 +1293,8 @@ class Factory:
             job["waiting_for_ci"] = waiting
         return job
 
-    def guard(self, n, s, expected, active=None):
-        p = self.get(n)
+    def guard(self, n, s, expected, active=None, p=None):
+        p = p or self.get(n)
         check(p["state"] == "open" and p["draft"] and slot(p) == s
               and head(p) == expected and SHA.fullmatch(expected),
               f"PR state, head or slot changed; refresh. Its head is {head(p)}, slot {slot(p)}, "
@@ -1336,9 +1352,8 @@ class Factory:
             self.labels(n, add=[f"slot:{s}"], remove=[f"slot:{owner}"])
             self.guard(n, s, sha, False)
         self.labels(n, add=[WORK])
-        p = self.guard(n, s, sha, True)
         try:
-            self.exclusive(n, s, priority(p), testing)
+            p = self.exclusive(n, s, priority(p), testing, sha)
         except RateLimited:
             raise
         except Error:
@@ -1347,12 +1362,21 @@ class Factory:
             raise
         return dict(branch=p["head"]["ref"], **summary(p))
 
-    def exclusive(self, n, s, rank, testing=None):
-        others = [x for x in self.opens() if x["number"] != n]
+    def exclusive(self, n, s, rank, testing=None, expected=None):
+        """With `expected`, also guard the claimed PR itself and return it, all from one list."""
+        prs = self.opens()
+        found = next((x for x in prs if x["number"] == n), None)
+        if expected:
+            try:
+                found = self.guard(n, s, expected, True, found)
+            except Error:
+                found = self.guard(n, s, expected, True)  # The list can lag behind the PR.
+        others = [x for x in prs if x["number"] != n]
         mine = held(others, s)
         check(len(mine) < PARALLEL and (testing is None or all(x["number"] in testing for x in mine))
               and (rank != 3 or minor_work(others) < len(minor_lanes(self.active))),
               "concurrent assignment; reconcile before editing")
+        return found
 
     def checkout(self, n, s, sha, claimed=None):
         p = None
@@ -1430,8 +1454,7 @@ class Factory:
             commands = self.test_commands(tests, folder, s, n, temp)
         check(git("rev-parse", "HEAD", cwd=folder) == local
               and not git("status", "--porcelain", cwd=folder), "worktree changed during tests")
-        self.guard(n, s, sha, True)
-        self.exclusive(n, s, priority(p))
+        self.exclusive(n, s, priority(p), expected=sha)
         self.confirm_session()
         if local != sha:
             git("push", "origin", f"{local}:refs/heads/{p['head']['ref']}", cwd=folder)
@@ -1441,7 +1464,6 @@ class Factory:
         self.note_once(n, f"tests {local}", f"Local tests passed ({len(commands)} commands) · {local}\n\n"
                      f"Implementation slot {s} · Review slot {reviewer(p, self.active) or 'awaiting another worker'}")
         self.labels(n, add=[REVIEW, DISPATCH] if dispatch else [REVIEW])
-        self.guard(n, s, local, True)
         self.confirm_session()
         self.set_draft(n, False)
         if cloud():
@@ -1603,9 +1625,7 @@ class Factory:
             self.labels(self.reuse(p)["number"], remove=[label])
             return dict(report=url, **summary(dict(p, labels=[x for x in p["labels"] if x["name"] != label])))
         check(head(self.get(n)) == sha, "head changed during report; leave pending")
-        if kind == "review":
-            self.labels(n, add=[WATCH])
-        self.labels(n, remove=[label])
+        self.labels(n, add=[WATCH] if kind == "review" else [], remove=[label])
         fresh = self.get(n)
         if head(fresh) != sha or fresh["draft"]:
             self.labels(n, add=[label])
