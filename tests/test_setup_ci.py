@@ -126,8 +126,8 @@ class Bootstrap(unittest.TestCase):
         pf.git("push", "origin", "main")
         report = self.setup_ci()["permissions"]
         rule = f"Bash(python3 {ci.HELPER} --repo {t.REPO} *)"
-        self.assertEqual([rule, "PermissionRequest hook " + ci.CARDS], report["missing"])
-        hooks = {"PermissionRequest": [ci.HOOK]}
+        self.assertEqual([rule, "PermissionRequest hook", "PreToolUse hook", "Stop hook"], report["missing"])
+        hooks = {event: [hook] for event, hook in ci.HOOKS.items()}
         self.assertEqual({"permissions": {"allow": ["Read", rule], "deny": ["X"]}, "hooks": hooks}, report["proposed"])
         folder = Path(self.setup_ci(prepare=True, existing=True)["folder"])
         for wrong in ({"permissions": {"allow": ["Read", rule, "Bash"], "deny": ["X"]}, "hooks": hooks},
