@@ -83,7 +83,7 @@ class Continuity(unittest.TestCase):
                 self.assertTrue(hub.pulls[1]["draft"])
                 f.ready(*new, args[4], True)
                 self.assertFalse(any(x.args[0] == "push" for x in git.call_args_list))
-            self.assertEqual(1, sum("Local tests passed" in x[1] for x in hub.comments))
+            self.assertEqual(1, hub.get(1)["body"].count("Local tests passed"))
 
     def test_concurrent_dispatch_then_retry(self):
         with fixture() as (f, hub):

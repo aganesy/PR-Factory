@@ -143,7 +143,7 @@ def failure_probes():
                 next_claim=takeover, reviewer_after_merge=f.next(2, 0)["action"])
     with fixture() as (f, hub):
         args = claim_and_edit(f, hub, f.draft(t.spec(1)))
-        with patch.object(f, "comment", side_effect=pf.Error("drop after push")):
+        with patch.object(f, "record", side_effect=pf.Error("drop after push")):
             error = caught(lambda: f.ready(*args))
         n, s, _, _, test, dispatch = args
         pushed = pf.head(hub.get(n))

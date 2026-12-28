@@ -64,6 +64,14 @@ class RateLimited(Error):
     until = None
 
 
+class CreationLimited(RateLimited):
+    """GitHub accepts no new PR, issue or comment for now. Reads, labels and merges still work."""
+
+
+LIMITED = ("GitHub accepts no new PR or comment for now (500 an hour for one account); do not retry before {}. "
+           "Merges, reviews, verification and local work go on. Keep findings and patches in local files until then")
+
+
 class IncompleteWorktree(Error):
     """Fetch saw an invalid HEAD while Git was registering a worktree."""
 
@@ -163,7 +171,10 @@ def run(*args, cwd=None, data=None, timeout=120):
                 due = max(now + (int(retry) if retry.isdigit() else 0),
                           int(reset) if exhausted and reset.isdigit() else 0)
                 due = due + 1 if due > now else now + 60
-                exc = RateLimited("GitHub rate limit; do not retry before " + monitor.iso(due))
+                if "content creation" in (result.stdout + result.stderr).lower():
+                    exc = CreationLimited(LIMITED.format(monitor.iso(due)))
+                else:
+                    exc = RateLimited("GitHub rate limit; do not retry before " + monitor.iso(due))
                 exc.until = due
                 raise exc
         if cloud() and args[0] in ("git", "gh"):
@@ -172,6 +183,8 @@ def run(*args, cwd=None, data=None, timeout=120):
             status = " HTTP " + code[1] if code else ""
             hint = ("Check the attached repository, GitHub connection and permissions. "
                     "For a local inventory use setup --offline.")
+            if args[0] == "git" and args[1] not in ("fetch", "push", "ls-remote"):
+                hint = "This command needs no connection. Check the folder and that the commit exists there."
             if args[:2] == ("gh", "api") and any("/ccr/" in a for a in args):
                 hint = ("Cloud PR transition not confirmed. Check the PR before retrying. "
                         "If this host lacks the transition route, use a local session.")
@@ -321,12 +334,28 @@ def request(path, method="GET", payload=None):
     if until and time.time() < until <= time.time() + 3700:
         # Asking an exhausted API again only prolongs the wait.
         raise RateLimited("GitHub rate limit; do not retry before " + monitor.iso(until))
+    creates = method == "POST" and path.endswith(("/pulls", "/issues", "/comments"))
+    if creates and creation_limit():
+        raise CreationLimited(LIMITED.format(monitor.iso(creation_limit())))
     try:
         return exchange(path, method, payload)
     except RateLimited as exc:
+        if creates and isinstance(exc, CreationLimited):
+            # Refused attempts of ten slots can keep the limit alive, so each slot asks less and less often.
+            last = recall("creation wait") or [0, 0]
+            wait = min(1800, 2 * last[1]) if time.time() - last[0] < 3600 and last[1] else 300
+            exc.until = max(exc.until, int(time.time()) + wait)
+            remember("creation wait", [time.time(), wait])
+            remember("creation limit", exc.until)
+            raise CreationLimited(LIMITED.format(monitor.iso(exc.until))) from None
         if exc.until:
             remember("rate limit", exc.until)
         raise
+
+
+def creation_limit():
+    until = recall("creation limit")
+    return until if until and time.time() < until <= time.time() + 3700 else None
 
 
 def exchange(path, method, payload):
@@ -365,7 +394,11 @@ def exchange(path, method, payload):
 
 
 def capacity(limit=1500):
-    """Tell workers in time that the shared hourly limit runs out."""
+    """Tell workers in time that the shared hourly limit runs out, and that GitHub accepts nothing new."""
+    until = creation_limit()
+    if until:
+        return dict(creation=dict(resumes=monitor.iso(until), advice="GitHub accepts no new PR or comment until then. "
+                    "Merge, review, verify and finish claimed work. Keep findings in local files and propose them later."))
     if budget and budget["remaining"] < limit:
         return dict(api=dict(remaining=budget["remaining"], resets=monitor.iso(budget["resets"]),
                              advice="Few GitHub requests are left for all slots. Finish merges first. Then investigate, "
@@ -421,6 +454,14 @@ def active_slots(raw):
 def mentioned(text):
     """Names of the files a finding is about."""
     return {x.removeprefix("./").lstrip("/") for x in re.findall(r"[\w@()\[\].-]+(?:/[\w@()\[\].-]+)+\.\w{1,5}\b|[\w-]+\.(?:test|spec)\.\w+", text)}
+
+
+RECORD = re.compile(r"^<!-- pr-factory (?:tests|review|verify) [0-9a-f]{40,64} -->$", re.M)
+
+
+def request_text(p):
+    """The description without the records that the helper appends to it."""
+    return RECORD.split(p.get("body") or "", maxsplit=1)[0]
 
 
 def same_file(a, b):
@@ -797,7 +838,7 @@ class Factory:
             tree=base["commit"]["tree"]["sha"]))
         self.api("/git/refs", "POST", dict(ref=f"refs/heads/{branch}", sha=commit["sha"]))
 
-    def propose(self, s, step, sha, spec):
+    def propose(self, s, step, sha, spec, keep=False):
         check(s in self.active, "slot is not active")
         check(isinstance(spec, dict) and "event" not in spec, "expected a discovery finding")
         check("question" not in spec,
@@ -808,7 +849,7 @@ class Factory:
                       evidence=require_text(spec.get("evidence"), "evidence", 3000),
                       impact=require_text(spec.get("impact"), "impact", 1000),
                       decision=require_text(spec["decision"], "decision", 3000) if "decision" in spec else "")
-        out = self.draft(spec, source)
+        out = self.draft(spec, source, s if keep else None)
         prs = out.pop("others", None)
         if out["created"]:
             # Another slot may have proposed the same cause under another key a moment ago.
@@ -849,7 +890,7 @@ class Factory:
         files = mentioned(text)
         found = []
         for p in prs:
-            theirs = mentioned(p["title"] + " " + (p["body"] or "")) if p["number"] != n else ()
+            theirs = mentioned(p["title"] + " " + request_text(p)) if p["number"] != n else ()
             shared = {x for x in files if any(same_file(x, y) for y in theirs)}
             if shared and 2 * len(shared) >= len(files):
                 found.append(dict(number=p["number"], title=p["title"], shared=sorted(shared)))
@@ -870,7 +911,7 @@ class Factory:
         check(self.get(n)["state"] == "closed", "close not confirmed")
         return dict(number=n, closed=True, kept=of)
 
-    def draft(self, spec, source=None):
+    def draft(self, spec, source=None, owner=None):
         check(isinstance(spec, dict), "expected JSON object")
         if "failure" in spec:
             spec = self.failure(spec)
@@ -958,7 +999,7 @@ class Factory:
             # at once at least one sees the other.
             others = self.opens(marked=False)
             # Minor work starts in the highest lane. Any free minor lane can take it.
-            selected = max(self.active) if rank == "P3" else load_slot(others, self.active)
+            selected = owner or max(self.active) if owner or rank == "P3" else load_slot(others, self.active)
             labels = [MARK, rank, f"slot:{selected}"]
             if ask or "\n## Open question\n" in pr["body"]:
                 labels.append(ASK)
@@ -1364,7 +1405,18 @@ class Factory:
         self.api("/git/refs/heads/" + branch, "PATCH", dict(sha=child["sha"], force=False))
         return child["sha"]
 
-    def claim(self, n, s, expected, skip=(), testing=()):
+    def being_claimed(self, p, s):
+        """Whether another slot pushed its claim a moment ago and has not set the label yet."""
+        try:
+            git("cat-file", "-e", head(p) + "^{commit}")
+        except Error:
+            fetch("refs/heads/" + p["head"]["ref"])
+        when, _, subject = git("log", "-1", "--format=%ct %s", head(p)).partition(" ")
+        found = re.match(rf"Claim #{p['number']} for slot (\d+) ", subject)
+        return bool(found) and int(found[1]) != s and time.time() - int(when) < 60
+
+    def claim(self, n, s, expected, skip=(), testing=(), own=False):
+        """`own` takes the Draft that this slot has just proposed with the change at hand, ahead of its turn."""
         check(s in self.active, "slot is not active")
         check(not self.finishing, "the run is finishing; submit what you have, claim nothing new")
         p = self.reuse(self.get(n))
@@ -1373,13 +1425,17 @@ class Factory:
         check(draft_job(p), "not an implementation draft")
         prs = self.opens()
         check(vacant(prs, s, testing), "slot already working; inspect unfinished PR")
-        if priority(p) == 3:
+        check(not self.being_claimed(p, s), "another slot is just claiming this PR")
+        if own:
+            check(owner == s, "not proposed for this slot")
+            check(not any(priority(x) == 0 and draft_job(x) for x in prs if x["number"] != n), "urgent work comes first")
+        elif priority(p) == 3:
             lanes = minor_lanes(self.active)
             check(s in lanes and minor_work(prs) < len(lanes), "minor lanes busy")
         # A request can arrive after next, even on a provisional slot that
         # is no longer live. Recompute the same cross-slot order before CAS.
         chosen = plan(prs, s, self.active, skip, testing)
-        if priority(p) != 0 or owner == s:
+        if not own and (priority(p) != 0 or owner == s):
             check(chosen.get("action") == "implement" and chosen.get("number") == n,
                   "assignment changed or higher priority work arrived; PF next now selects "
                   f"{chosen.get('action')} {chosen.get('number') or ''}".rstrip())
@@ -1392,7 +1448,7 @@ class Factory:
             self.guard(n, s, sha, False)
         self.labels(n, add=[WORK])
         try:
-            p = self.exclusive(n, s, priority(p), testing, sha)
+            p = self.exclusive(n, s, None if own else priority(p), testing, sha)
         except RateLimited:
             raise
         except Error:
@@ -1471,6 +1527,7 @@ class Factory:
     def ready(self, n, s, sha, folder, tests, dispatch):
         p = self.guard(n, s, sha, True)
         folder = Path(folder).resolve()
+        check(folder.is_dir(), f"no worktree at {folder}; pass the path that PF checkout returned")
         origin(self.repo, folder)
         check(Path(git("rev-parse", "--show-toplevel", cwd=folder)).resolve() == folder,
               "specify worktree root")
@@ -1500,7 +1557,7 @@ class Factory:
             self.settle(n, sha)
         p = self.guard(n, s, local, True)
         check(p["changed_files"] > 0, "empty PR")
-        self.note_once(n, f"tests {local}", f"Local tests passed ({len(commands)} commands) · {local}\n\n"
+        self.record(p, f"tests {local}", f"Local tests passed ({len(commands)} commands) · {local}\n\n"
                      f"Implementation slot {s} · Review slot {reviewer(p, self.active) or 'awaiting another worker'}")
         self.labels(n, add=[REVIEW, DISPATCH] if dispatch else [REVIEW])
         self.confirm_session()
@@ -1543,6 +1600,21 @@ class Factory:
         return [c for c in self.pages(f"/issues/{n}/comments")
                 if monitor.operator(self, c) and (c.get("body") or "").startswith("<!-- pr-factory ")]
 
+    def record(self, p, key, text):
+        """Append a record to the PR's description. A comment would count against GitHub's 500 new items an hour."""
+        n, marker = p["number"], f"<!-- pr-factory {key} -->"
+        body = (p["body"] or "").replace("\r\n", "\n")
+        if marker in body.splitlines():
+            return p["html_url"]
+        while sessions.FOOTER.search(body):  # The host adds its own again.
+            body = sessions.FOOTER.sub("", body)
+        body = f"{body.rstrip()}\n\n{marker}\n{text}\n"
+        if len(body) > 60_000:
+            return self.note_once(n, key, text)
+        answer = self.api(f"/issues/{n}", "PATCH", dict(body=body))
+        check(marker in (answer["body"] or "").splitlines(), "record not confirmed; repeat the command")
+        return p["html_url"]
+
     def note_once(self, n, key, text):
         marker = f"<!-- pr-factory {key} -->"
         for c in self.notes(n):
@@ -1562,7 +1634,8 @@ class Factory:
             p = self.get(n)
         if REVIEW not in tags(p):
             fact = f"{self.repo} reviewed {n} {sha}"
-            reviewed = recall(fact) or any(c["body"].splitlines()[0] == f"<!-- pr-factory review {sha} -->"
+            marker = f"<!-- pr-factory review {sha} -->"
+            reviewed = marker in (p["body"] or "").splitlines() or recall(fact) or any(c["body"].splitlines()[0] == marker
                                            for c in self.notes(n)) and remember(fact, True)
             if not reviewed:
                 self.labels(n, add=[REVIEW])
@@ -1657,7 +1730,7 @@ class Factory:
             check(reviewer(p, self.active) == s, "expected a different, designated reviewer")
         else:
             check(delegate(p, self.active) == s and p.get("merged_at"), "expected the active verifier")
-        url = self.note_once(n, f"{kind} {sha}", f"PR-Factory {kind} · slot {s} · {sha}\n\n"
+        url = self.record(p, f"{kind} {sha}", f"PR-Factory {kind} · slot {s} · {sha}\n\n"
                            + require_text(note, "report"))
         if p.get("merged_at"):
             # Neither the head nor the Draft state of a merged PR changes.
@@ -1748,6 +1821,11 @@ def args():
             continue
         if name == "next":
             cmd.add_argument("--claim", action="store_true", help="claim a selected Draft at once")
+        if name == "propose":
+            cmd.add_argument("--claim", action="store_true",
+                             help="claim the new Draft at once because the tested change is at hand")
+            cmd.add_argument("--testing", action="append", type=int, default=[],
+                             help="own Draft whose tests run in the background now (repeatable)")
         if name in ("next", "claim"):
             cmd.add_argument("--skip", "--refused", action="append", type=int, default=[],
                              help="PR whose merge, review or verification cannot finish now (repeatable)")
@@ -1930,9 +2008,26 @@ def main(a):
             except Error as exc:
                 # Another slot changed the order meanwhile. Choose again.
                 job.update(claimed=False, claim_error=str(exc)[:300])
+                if "just claiming" in str(exc) and not last:
+                    time.sleep(3)  # Then its label shows and the next choice leaves it out.
         return dict(job, active=list(f.active), **capacity())
     if cmd == "propose":
-        return f.propose(a.slot, a.step, a.sha, json.load(sys.stdin))
+        job = f.propose(a.slot, a.step, a.sha, json.load(sys.stdin), a.claim)
+        if not a.claim or not job["created"]:
+            return job
+        if job["overlaps"]:
+            return dict(job, claimed=False, claim_error="compare the overlapping PRs first")
+        try:
+            job.update(f.claim(job["number"], a.slot, job["sha"], testing=a.testing, own=True), claimed=True)
+        except RateLimited:
+            raise
+        except Error as exc:
+            return dict(job, claimed=False, claim_error=str(exc)[:300])
+        try:
+            job["checkout"] = f.checkout(job["number"], a.slot, job["sha"], claimed=job)
+        except (Error, OSError, subprocess.TimeoutExpired) as exc:
+            job["checkout"] = dict(error=str(exc)[:300], retry="PF checkout")
+        return job
     n = a.number
     if cmd == "show":
         return summary(f.get(n))
