@@ -148,8 +148,10 @@ class GitHub:
         n = int(parts[1])
         p = self.get(n)
         if parts[0] == "issues" and len(parts) == 2:
-            assert method == "GET"
-            return {k: p[k] for k in ("number", "state", "draft", "body", "user", "labels", "title")}
+            if method == "PATCH":
+                assert set(data) == {"assignees", "labels"}
+                p.update(assignees=[{"login": u} for u in data["assignees"]], labels=[{"name": x} for x in data["labels"]])
+            return {k: p.get(k) for k in ("number", "state", "draft", "body", "user", "labels", "title", "assignees")}
         if parts[0] == "pulls" and len(parts) == 2:
             if method == "PATCH":
                 assert set(data) <= {"body", "state"}
