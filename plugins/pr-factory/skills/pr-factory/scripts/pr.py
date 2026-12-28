@@ -146,6 +146,8 @@ def run(*args, cwd=None, data=None, timeout=120):
                 raise IncompleteWorktree(f"git fetch failed: bad object at {path}")
         if args[:2] == ("gh", "api"):
             headers = result.stdout.partition("\n\n")[0]
+            if re.match(r"HTTP/\S+ 304\b", headers):
+                return headers
             fields = {k.strip().lower(): v.strip() for k, _, v in
                       (line.partition(":") for line in headers.splitlines()[1:])}
             retry = fields.get("retry-after", "")
@@ -263,6 +265,34 @@ def pace():
     written = time.monotonic()
 
 
+store, budget = None, {}
+
+
+def cached(path):
+    """File of an earlier answer. GitHub does not count a repeated read that it answers with 304 Not Modified."""
+    global store
+    if store is None:
+        try:
+            store = Path(run("git", "rev-parse", "--path-format=absolute", "--git-common-dir"), "pr-factory-answers")
+            store.mkdir(mode=0o700, exist_ok=True)
+            old = sorted(store.iterdir(), key=lambda x: x.stat().st_mtime)
+            for x in old[:-5000]:
+                x.unlink(missing_ok=True)
+        except (Error, OSError):
+            store = False
+    return store and store / hashlib.sha256(path.encode()).hexdigest()
+
+
+def keep_answer(file, tag, body):
+    try:
+        fd, name = tempfile.mkstemp(dir=file.parent)
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump([tag, body], out)
+        os.replace(name, file)
+    except OSError:
+        pass
+
+
 def request(path, method="GET", payload=None):
     # The only GraphQL call is a query, a read that uses POST.
     if method != "GET" and path != "graphql":
@@ -271,10 +301,39 @@ def request(path, method="GET", payload=None):
            "-H", "Accept: application/vnd.github+json", path]
     if payload is not None:
         cmd.extend(("--input", "-"))
+    file = cached(path) if method == "GET" else None
+    tag = body = None
+    if file:
+        try:
+            tag, body = json.loads(file.read_text(encoding="utf-8"))
+            # A cloud session keeps its account and repository. Every helper call starts with these two reads.
+            if (cloud() and re.fullmatch(r"user|repos/[^/]+/[^/?]+", path)
+                    and 0 <= time.time() - file.stat().st_mtime < 600):
+                return body
+            cmd.extend(("-H", "If-None-Match: " + tag))
+        except (OSError, ValueError, TypeError):
+            tag = None
     output = run(*cmd, data=json.dumps(payload) if payload is not None else None)
     if output.startswith("HTTP/"):
-        output = output.partition("\n\n")[2]
+        headers, _, output = output.partition("\n\n")
+        fields = {k.strip().lower(): v.strip() for k, _, v in (x.partition(":") for x in headers.splitlines()[1:])}
+        if fields.get("x-ratelimit-resource") == "core" and fields.get("x-ratelimit-remaining", "").isdigit():
+            budget.update(remaining=int(fields["x-ratelimit-remaining"]), resets=int(fields.get("x-ratelimit-reset", 0)))
+        if tag and re.match(r"HTTP/\S+ 304\b", headers):
+            os.utime(file)
+            return body
+        if file and output and fields.get("etag"):
+            keep_answer(file, fields["etag"], json.loads(output))
     return json.loads(output) if output else None
+
+
+def capacity(limit=1500):
+    """Tell workers in time that the shared hourly limit runs out."""
+    if budget and budget["remaining"] < limit:
+        return dict(api=dict(remaining=budget["remaining"], resets=monitor.iso(budget["resets"]),
+                             advice="Few GitHub requests are left for all slots. Finish merges first. Then investigate, "
+                                    "edit and test locally until the reset."))
+    return {}
 
 
 def tags(pr):
@@ -1649,7 +1708,7 @@ def main(a):
             except Error as exc:
                 # Another slot changed the order meanwhile. Choose again.
                 job.update(claimed=False, claim_error=str(exc)[:300])
-        return dict(job, active=list(f.active))
+        return dict(job, active=list(f.active), **capacity())
     if cmd == "propose":
         return f.propose(a.slot, a.step, a.sha, json.load(sys.stdin))
     n = a.number
