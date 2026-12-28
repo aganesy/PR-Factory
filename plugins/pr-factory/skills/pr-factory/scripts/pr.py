@@ -1351,7 +1351,7 @@ def main(a):
         check(not sessions.opened(f), "use the active worker ticket for this run")
     if cmd == "setup":
         import setup_ci
-        return setup_ci.setup(f, a, git, run, LABELS)
+        return setup_ci.setup(f, a, git, run, LABELS, cloud())
     if cmd in ("start", "launch"):
         import setup_ci
         check(not setup_ci.pending(f, launch=True), "finish the open setup PR before launching workers")
@@ -1367,7 +1367,7 @@ def main(a):
         helper = SKILL_DIR / "scripts" / "pr.py"
         check(guide.is_file() and helper.is_file(), "missing installed worker resources")
         target = git("rev-parse", "--show-toplevel")
-        host = setup_ci.permissions(git, current, f.repo)
+        host = setup_ci.on_host(setup_ci.permissions(git, current, f.repo), cloud())
         # A permission rule matches the command as typed, so name the path it uses.
         shared = Path(target, setup_ci.HELPER)
         command = (setup_ci.HELPER if shared.is_file() and shared.resolve() == helper.resolve()

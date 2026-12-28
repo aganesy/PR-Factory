@@ -300,7 +300,7 @@ Tests use temporary Git repositories and a simulated GitHub API. The operational
 
 - Draft creation, claiming and handoff use empty commits. If project rules reject them or API branch updates, inspect the corresponding PR and branch before retrying.
 - The helper checks command exit status. Test selection, review quality and semantic deduplication depend on the workers and developer.
-- There is no intentional task wait. Host scheduling, Git and network latency, rate limits and model inference can still interrupt progress. A live launcher can replace confirmed vacancies. Host shutdown and exhausted quota interrupt a run. PR-Factory cannot suppress the host's own permission prompts. Configure the permissions in the host before launch.
+- There is no intentional task wait. Host scheduling, Git and network latency, rate limits and model inference can still interrupt progress. A live launcher can replace confirmed vacancies. Host shutdown and exhausted quota interrupt a run. PR-Factory cannot suppress the host's own permission prompts or refusals. Claude Code cloud sessions do not apply the allow rules committed to a repository, so a merge there can be refused even after setup. The refused PR waits for the operator and other work continues. Configure the permissions in the host before launch.
 - Unpushed work stays local. Resume and reconcile interrupted work and monitoring in the original launcher.
 
 ## References

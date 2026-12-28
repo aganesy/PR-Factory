@@ -25,9 +25,9 @@ Claude Code can refuse a worker's helper call when no rule allows it. `PF setup`
 1. When `missing` is not empty, run `PF setup --prepare --existing` (or the standard preparation) and write `proposed` to `.claude/settings.json` in the returned `folder` with the host's normal file editing tool. Keep all existing entries. The host may review this edit. Never use another tool or script to get past a refusal.
 2. Stage the file. `PF setup --check` accepts only the audited addition. Publish it like any setup Draft and state the added rule under `changes`. Merge it by the project's rules.
 3. Workers must type `python3 .claude/skills/pr-factory/scripts/pr.py --repo OWNER/REPO ...` as `PF start` prints it, one command per call. The rule does not match another path or spelling.
-4. Verify with the first helper write after merge. Claude Code does not read these rules in a cloud session that has more than one repository. An organization policy can also override them. Report the limit once and keep running.
+4. Verify with the first helper write after merge. Claude Code cloud sessions [do not apply a repository's allow rules](https://code.claude.com/docs/en/cloud-environments), so `PF setup` and `PF start` report `effective: false` there even when nothing is missing. An organization policy can also override them. Report the limit once at launch, never as a merge guarantee, and keep running. Record each refused merge with `PF refuse`.
 
-The rule lets workers run the committed helper for this repository without a host check, including `PF merge`. Changes to the helper therefore need the same care as CI changes. A helper outside the project, such as a marketplace installation, has no stable shared path and gets no rule.
+Where it takes effect, the rule lets workers run the committed helper for this repository without a host check, including `PF merge`. Changes to the helper therefore need the same care as CI changes. A helper outside the project, such as a marketplace installation, has no stable shared path and gets no rule.
 
 ### CI and labels
 

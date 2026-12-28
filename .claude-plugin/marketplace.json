@@ -11,7 +11,7 @@
       "source": "./plugins/pr-factory",
       "description": "Start up to five independent sessions to inspect a repository continuously, open focused draft PRs and implement verified improvements. Accept user requests in parallel.",
       "category": "development",
-      "version": "0.6.0"
+      "version": "0.6.1"
     }
   ]
 }
