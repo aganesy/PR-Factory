@@ -89,14 +89,17 @@ Before upgrading, stop old sessions. Refresh any project-installed copies and ru
 
 #### Permission mode in Claude Code cloud sessions
 
-Select **Accept edits** in the mode menu before you run `start`. Workers inherit the mode of the launcher.
+The launcher creates sessions. Workers implement and merge. For native Claude cloud sessions, `PF launch` requests `acceptEdits` for each worker independently.
 
-| Mode | Merges by workers |
+| Launcher mode | Start behavior |
 | --- | --- |
-| Accept edits | Work. Connector tools and unsafe `rm` commands still ask, so workers avoid them. |
-| Auto | Refused. The classifier [blocks merging a pull request no human has approved](https://code.claude.com/docs/en/permission-modes#eliminate-prompts-with-auto-mode). Cloud sessions [ignore a repository's allow rules](https://code.claude.com/docs/en/cloud-environments), and [`autoMode` exceptions](https://code.claude.com/docs/en/auto-mode-config) are never read from a repository. |
+| Auto | Dispatch the workers in parallel. |
+| Accept edits | Try one worker first. If the host requires approval and created no session, switch the launcher to Auto when prompted. Continue with the same Draft, ticket and prompt. |
+| Plan or unknown | Choose a writable mode before starting. |
 
-`PF start` rejects Auto and Plan there. In local sessions the committed allow rule applies before the classifier.
+Before activating a Claude cloud worker, the launcher reads its actual mode from the host. Only `acceptEdits` and `default` qualify. [Auto mode](https://code.claude.com/docs/en/permission-modes#eliminate-prompts-with-auto-mode) can refuse merges without human approval. The [session guide](plugins/pr-factory/skills/pr-factory/references/sessions.md#claude-cloud-dispatch) covers replacements and uncertain launches.
+
+After updating a project installation, run setup to review the removal of the obsolete launcher approval hook. The new hooks act only on workers. Custom hook registrations stay in place.
 
 ### Set up a project
 
@@ -311,7 +314,7 @@ Tests use temporary Git repositories and a simulated GitHub API. The operational
 
 - Draft creation, claiming and handoff use empty commits. If project rules reject them or API branch updates, inspect the corresponding PR and branch before retrying.
 - The helper checks command exit status. Test selection, review quality and semantic deduplication depend on the workers and developer.
-- There is no intentional task wait. Host scheduling, Git and network latency, rate limits and model inference can still interrupt progress. A live launcher can replace confirmed vacancies. Host shutdown and exhausted quota interrupt a run. In Claude Code the hook that setup adds refuses a worker's call that would show an approval card, and lets the launcher create the worker sessions without one. Two more hooks refuse commands that run a full test suite or a large part of it, wait in the foreground or print very large files, and send a worker back to work when it stops while its run is open. The hooks have no effect in a cloud session with several repositories. PR-Factory cannot lift the host's own refusals. Claude Code cloud sessions do not apply the allow rules committed to a repository, so a merge there can be refused even after setup. The refused PR waits for the operator and other work continues. Configure the permissions in the host before launch.
+- There is no intentional task wait. Host scheduling, Git and network latency, rate limits and model inference can still interrupt progress. A live launcher can replace confirmed vacancies. Host shutdown and exhausted quota interrupt a run. In Claude Code the hook that setup adds refuses a worker's call that would show an approval card. It leaves launcher permissions to the host. Two more hooks refuse commands that run a full test suite or a large part of it, wait in the foreground or print very large files, and send a worker back to work when it stops while its run is open. The hooks have no effect in a cloud session with several repositories. PR-Factory cannot lift the host's own refusals. Claude Code cloud sessions do not apply the allow rules committed to a repository, so a merge there can be refused even after setup. The refused PR waits for the operator and other work continues. Configure the permissions in the host before launch.
 - Unpushed work stays local. Resume and reconcile interrupted work and monitoring in the original launcher.
 
 ## References

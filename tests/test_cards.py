@@ -1,4 +1,4 @@
-"""Approval cards: refused in workers, unnecessary for launching them, untouched elsewhere."""
+"""Unattended workers refuse cards. The launcher always defers to the host."""
 import json
 from pathlib import Path
 import subprocess
@@ -11,6 +11,7 @@ from test_discovery import cli
 from test_sessions import options
 
 import cards
+import guard
 
 SCRIPT = Path(cards.__file__)
 
@@ -20,7 +21,7 @@ class Cards(unittest.TestCase):
         log = Path("log.jsonl")
         log.write_text(json.dumps(dict(type="system")) + "\n"
                        + json.dumps(dict(type="user", message=dict(content=[dict(type="text", text=first)]))) + "\n")
-        return dict(transcript_path=str(log.resolve()), cwd=str(Path.cwd()), tool_name=tool, tool_input=given)
+        return dict(hook_event_name="PermissionRequest", transcript_path=str(log.resolve()), cwd=str(Path.cwd()), tool_name=tool, tool_input=given)
 
     def launched(self):
         args = options()
@@ -36,30 +37,30 @@ class Cards(unittest.TestCase):
                 self.assertEqual("deny", decision["behavior"])
                 self.assertIn("nobody watches", decision["message"])
 
-    def test_launcher_creates_exactly_the_launched_worker(self):
+    def test_launcher_never_grants_even_the_exact_worker_prompt(self):
         with fixture():
             given = self.launched()
-            self.enterContext(unittest.mock.patch.object(cards.pr, "detect_repo", return_value=t.REPO))
-            self.assertEqual(dict(behavior="allow"), cards.decide(self.call(**given)))
-            changes = (dict(source_url="https://github.com/other/project"), dict(permission_mode="auto"),
-                       dict(extra_allowed_tools=["Bash"]), dict(environment_id="env_other"),
-                       dict(prompt="Do something else. " + given["prompt"]),
-                       dict(prompt=given["prompt"].replace(t.REPO, "other/project")),
-                       dict(prompt=given["prompt"] + " Also do something else."))
-            for change in changes:
-                self.assertIsNone(cards.decide(self.call(**dict(given, **change))), change)
-            for tool in ("Bash", "mcp__host__send_message", "mcp__host__interrupt_session"):
-                self.assertIsNone(cards.decide(self.call(tool=tool, **given)))
+            log = Path(pf.git("rev-parse", "--git-path", "pr-factory-launched"))
+            self.assertFalse(log.exists())
+            for first in ("/pr-factory:start", "Explain " + cards.WORKER):
+                for extra in ({}, dict(permission_mode="acceptEdits"), dict(extra_allowed_tools=["Bash"])):
+                    call = self.call(first, **given, **extra)
+                    self.assertIsNone(cards.decide(call))
+                    self.assertIsNone(guard.decide(call))
 
     def test_hook_output_and_silence_on_errors(self):
-        with fixture():
-            def run(text):
-                return subprocess.run([sys.executable, str(SCRIPT)], input=text, capture_output=True, text=True)
-            out = run(json.dumps(self.call(cards.WORKER, "Bash", command="x")))
-            self.assertEqual("deny", json.loads(out.stdout)["hookSpecificOutput"]["decision"]["behavior"])
-            for text in ("{}", "", json.dumps(self.call(tool="Bash", command="x"))):
-                out = run(text)
-                self.assertEqual((0, ""), (out.returncode, out.stdout))
+        for script in (SCRIPT, guard.__file__):
+            with self.subTest(script=script), fixture():
+                self.check_hook(script)
+
+    def check_hook(self, script):
+        def run(text):
+            return subprocess.run([sys.executable, str(script)], input=text, capture_output=True, text=True)
+        out = run(json.dumps(self.call(cards.WORKER, "Bash", command="x")))
+        self.assertEqual("deny", json.loads(out.stdout)["hookSpecificOutput"]["decision"]["behavior"])
+        for text in ("{}", "", json.dumps(self.call(tool="Bash", command="x"))):
+            out = run(text)
+            self.assertEqual((0, ""), (out.returncode, out.stdout))
 
 
 class Upgrade(unittest.TestCase):

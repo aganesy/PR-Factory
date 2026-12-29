@@ -1764,10 +1764,14 @@ def args():
     action = ctl.add_mutually_exclusive_group()
     action.add_argument("--activate", type=active_slots)
     action.add_argument("--activate-joined", action="store_true")
+    action.add_argument("--approval-required", metavar="TICKET",
+                        help="record a native Claude creation refusal after confirming no session exists")
     action.add_argument("--retire", type=int, choices=EVERY)
     action.add_argument("--drain", action="store_true", help="let workers submit what they have before a stop")
     action.add_argument("--stop", action="store_true")
     ctl.add_argument("--stopped", action="store_true")
+    ctl.add_argument("--worker-mode", action="append", default=[], metavar="TICKET=MODE",
+                     help="actual mode read from the live Claude cloud worker record, once per new activation")
     for name in ("target", "setup", "status", "start", "launch", "draft", "answer", "next", "explore", "share", "propose", "claim",
                  "checkout", "handoff", "ready", "merge", "refuse", "decide", "dispatch", "review", "verify",
                  "rework", "duplicate", "scan", "show", "context", "feedback", "seen", "reconcile", "block", "unblock"):
@@ -1956,14 +1960,15 @@ def main(a):
         progress = [summary(p) for p in f.opens() if WORK in tags(p)]
         if backend:
             check(not running, "inspect the live session Draft instead of opening a second run")
-            if cmd == "start" and cloud():
-                sessions.check_mode(a.host_mode)
+            if cmd == "start" and (cloud() or getattr(a, "host_mode", None) is not None):
+                sessions.check_mode(getattr(a, "host_mode", None))
             env = sessions.client_env(process_env("client"))
             sessions.preflight(backend, a.env_id, git, f.base, current, env)
             if cmd == "launch":
                 return sessions.submit(f, a, git, prompt(a.slot), current, env)
             run_number = sessions.create(f, current, a)
             return dict(repo=f.repo, actor=f.me, base=f.base, ci=mode, run=run_number, backend=backend,
+                        first_only=sessions.first_only(a),
                         discovery_sha=current, permissions=host, vacant=free, in_progress=progress)
         return dict(repo=f.repo, actor=f.me, base=f.base, ci=mode, vacant=free,
                     discovery_sha=current, permissions=host, prompts=[prompt(s) for s in free],

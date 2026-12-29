@@ -25,8 +25,9 @@ def hook(script, seconds, **matcher):
                                      command=f'python3 "$CLAUDE_PROJECT_DIR/{SCRIPT}{script}"')])
 
 
-# Without approval cards, without full test suites and without idle workers.
-HOOKS = dict(PermissionRequest=hook("cards.py", 20, matcher="*"), PreToolUse=hook("guard.py", 20, matcher="Bash"),
+# Replace only the exact shared registration that used to approve launcher calls.
+OBSOLETE_CARD_HOOK = hook("cards.py", 20, matcher="*")
+HOOKS = dict(PermissionRequest=hook("guard.py", 20, matcher="*"), PreToolUse=hook("guard.py", 20, matcher="Bash"),
              Stop=hook("guard.py", 60))
 
 
@@ -113,10 +114,19 @@ def permissions(git, tree, repo, cwd=None):
     def read(path):
         return git("show", tree + ":" + path, cwd=cwd) if git("ls-tree", tree, "--", path, cwd=cwd) else None
     rule = f"Bash(python3 {HELPER} --repo {repo} *)"
-    if read(HELPER) is None:
-        return dict(file=HOST, missing=[], note="no project-installed helper; no shared rule applies")
+    installed = read(HELPER) is not None
+    report = dict(file=HOST, missing=[])
+    if not installed:
+        report["note"] = "no project-installed helper; no shared rule applies"
     try:
         data = json.loads(read(HOST) or "{}")
+        requests = data.get("hooks", {}).get("PermissionRequest", [])
+        require(isinstance(requests, list), "PermissionRequest")
+        if OBSOLETE_CARD_HOOK in requests:
+            requests[:] = [item for item in requests if item != OBSOLETE_CARD_HOOK]
+            report.update(obsolete=["cards.py launcher approval hook"], proposed=data)
+        if not installed:
+            return report
         rules = data.setdefault("permissions", {})
         allow = rules.setdefault("allow", [])
         require(isinstance(allow, list), "allow")
@@ -124,9 +134,9 @@ def permissions(git, tree, repo, cwd=None):
         for event in HOOKS:
             require(isinstance(events.setdefault(event, []), list), "hooks")
     except (ValueError, AttributeError, TypeError):
-        return dict(file=HOST, missing=[rule, *(event + " hook" for event in HOOKS)],
+        return dict(file=HOST, missing=[rule, *(event + " hook" for event in HOOKS)] if installed else [],
                     note="cannot parse the settings; inspect them")
-    missing = []
+    missing = report["missing"]
     if rule not in allow:
         allow.append(rule)
         missing.append(rule)
@@ -134,7 +144,9 @@ def permissions(git, tree, repo, cwd=None):
         if wanted not in events[event]:
             events[event].append(wanted)
             missing.append(event + " hook")
-    return dict(file=HOST, missing=missing, proposed=data) if missing else dict(file=HOST, missing=[])
+    if missing:
+        report["proposed"] = data
+    return report
 
 
 def on_host(report, hosted):
@@ -144,8 +156,8 @@ def on_host(report, hosted):
     return dict(report, effective=False, limit=(
         "Claude Code does not apply a repository's allow rules in its cloud sessions. "
         "It runs the committed hooks only in a session with this one repository attached. "
-        "Auto mode can refuse a merge that no human approved, and no setting reaches it there. "
-        "The user selects Accept edits for the launcher before start. Workers inherit it."))
+        "Launch from Auto or Accept edits. Request acceptEdits for workers and verify their actual "
+        "mode before activation. A launcher in Accept edits may require one user switch to Auto."))
 
 
 def settings(f):
@@ -224,11 +236,11 @@ def staged(git, run, base, folder, count, existing, repo):
     require(files != [""], "no setup changes to publish")
     for name in files:
         if name == HOST:
-            # Accept exactly the audited addition, never another host setting.
+            # Accept exactly the audited migration, never another host setting.
             wanted = permissions(git, base, repo, folder).get("proposed")
             present = git("ls-tree", tree, "--", name, cwd=folder)
             require(wanted and present and json.loads(git("show", tree + ":" + name, cwd=folder)) == wanted,
-                    f"{name} may only add the missing rule and hooks from PF setup")
+                    f"{name} must match the settings proposed by PF setup")
             require(present.startswith("100644 "), "only regular files allowed")
             continue
         require(re.fullmatch(r"\.github/(workflows/[^/]+\.ya?ml|pr-factory/([\w./-]+\.(sh|md)|limits\.json))", name),

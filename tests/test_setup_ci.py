@@ -135,7 +135,7 @@ class Bootstrap(unittest.TestCase):
                       {"permissions": {"allow": ["Read", rule]}, "hooks": hooks}, {}):
             (folder / ci.HOST).write_text(json.dumps(wrong))
             pf.git("add", ci.HOST, cwd=folder)
-            with self.assertRaisesRegex(ValueError, "may only add"):
+            with self.assertRaisesRegex(ValueError, "must match the settings"):
                 self.setup_ci(check=True, existing=True)
         (folder / ci.HOST).write_text(json.dumps(report["proposed"], indent=2) + "\n")
         pf.git("add", ci.HOST, cwd=folder)
@@ -144,6 +144,46 @@ class Bootstrap(unittest.TestCase):
         self.setup_ci(self.decision(report), publish=True, existing=True)
         self.assertEqual([], ci.pending(self.f, launch=True))
         self.assertEqual(1, len(ci.pending(self.f)))
+
+    def test_replace_only_the_exact_obsolete_launcher_registration(self):
+        root = Path(ci.HELPER)
+        root.parent.mkdir(parents=True)
+        root.write_text("helper")
+        custom = ci.hook("cards.py", 35, matcher="*")
+        settings = {"hooks": {"PermissionRequest": [custom, ci.OBSOLETE_CARD_HOOK]},
+                    "permissions": {"deny": ["X"]}, "other": "keep"}
+        Path(ci.HOST).write_text(json.dumps(settings))
+        pf.git("add", "-f", ".claude")
+        pf.git("commit", "-m", "project settings")
+        pf.git("push", "origin", "main")
+        report = self.setup_ci()["permissions"]
+        self.assertEqual(["cards.py launcher approval hook"], report["obsolete"])
+        proposed = report["proposed"]
+        self.assertEqual([custom, ci.hook("guard.py", 20, matcher="*")], proposed["hooks"]["PermissionRequest"])
+        self.assertEqual(["X"], proposed["permissions"]["deny"])
+        self.assertEqual("keep", proposed["other"])
+        self.assertEqual(settings, json.loads(Path(ci.HOST).read_text()))
+        folder = Path(self.setup_ci(prepare=True, existing=True)["folder"])
+        for change in (dict(proposed, other="changed"), proposed):
+            (folder / ci.HOST).write_text(json.dumps(change))
+            pf.git("add", ci.HOST, cwd=folder)
+            if change != proposed:
+                with self.assertRaisesRegex(ValueError, "must match the settings"):
+                    self.setup_ci(check=True, existing=True)
+        self.assertEqual([ci.HOST], self.setup_ci(check=True, existing=True)["files"])
+        tree = pf.git("write-tree", cwd=folder)
+        self.assertNotIn("proposed", ci.permissions(pf.git, tree, t.REPO))
+        # A redundant old hook must also be reported when no rule or hook is missing.
+        proposed["hooks"]["PermissionRequest"].append(ci.OBSOLETE_CARD_HOOK)
+        Path(ci.HOST).write_text(json.dumps(proposed))
+        pf.git("add", ci.HOST)
+        for installed in (True, False):
+            if not installed:
+                pf.git("rm", ci.HELPER)
+            audit = ci.permissions(pf.git, pf.git("write-tree"), t.REPO)
+            self.assertFalse(audit["missing"])
+            self.assertTrue(audit["obsolete"])
+            self.assertNotIn(ci.OBSOLETE_CARD_HOOK, audit["proposed"]["hooks"]["PermissionRequest"])
 
     def test_setup_cannot_publish_project_instructions(self):
         folder = self.prepared()
