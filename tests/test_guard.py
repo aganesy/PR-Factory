@@ -78,6 +78,18 @@ class Guard(unittest.TestCase):
             decision = guard.decide(self.call(guard.cards.WORKER, "PreToolUse", tool_input=dict(command="pytest")))
             self.assertEqual("deny", decision["hookSpecificOutput"]["permissionDecision"])
 
+    def test_direct_shell_commands_outside_ready(self):
+        with fixture():
+            Path("tests").mkdir(exist_ok=True)
+            Path("tests/test_unit.py").write_text("")
+            pf.git("add", "tests/test_unit.py")
+            Path("report.txt").write_text("x" * 41000)
+            for command, denied in (("pytest", True), ("sleep 200", True), ("cat report.txt", True),
+                                    ("git status", False), ("head report.txt", False), ("echo ok", False)):
+                with self.subTest(command=command):
+                    call = self.call(guard.cards.WORKER, "PreToolUse", tool_input=dict(command=command))
+                    self.assertEqual(denied, bool(guard.decide(call)))
+
     def test_waiting_is_refused_only_in_the_foreground(self):
         with fixture():
             for background, denied in ((False, True), (True, False)):

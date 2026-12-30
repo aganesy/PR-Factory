@@ -107,15 +107,110 @@ class Coordination(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unexpected"):
                 cli("sessions", n, "--stop")
 
-    def test_cloud_start_requires_a_mode_that_can_merge(self):
-        with fixture() as (f, hub), patch.dict(os.environ, CLAUDE_CODE_REMOTE="true"):
-            before = set(hub.pulls)
-            for extra, reason in (((), "pass --host-mode"), (("--host-mode", "auto"), "select Accept edits"),
-                                  (("--host-mode", "plan"), "select Accept edits")):
+    def test_cloud_launcher_rejects_missing_plan_and_unknown_modes(self):
+        with fixture() as (_, hub), patch.dict(os.environ, CLAUDE_CODE_REMOTE="true"):
+            for extra, reason in (((), "pass --host-mode"), (("--host-mode", "plan"), "writable")):
                 with self.assertRaisesRegex(ValueError, reason):
                     cli("start", *options(), *extra)
-            self.assertEqual(before, set(hub.pulls))
-            self.assertTrue(cli("start", *options(), "--host-mode", "default")["run"])
+            with self.assertRaises(ValueError):
+                sessions.check_mode("unknown")
+            self.assertFalse(hub.pulls)
+
+    def test_cloud_launch_and_merge_after_zero_or_one_launcher_switch(self):
+        from test_autonomy import run
+        for mode in ("auto", "default", "acceptEdits"):
+            with self.subTest(mode=mode), fixture() as (f, hub), patch.dict(os.environ, CLAUDE_CODE_REMOTE="true"):
+                args = options()
+                start = cli("start", *args, "--host-mode", mode)
+                n = start["run"]
+                self.assertEqual(mode != "auto", start["first_only"])
+                observed, tickets = [], []
+                for slot in pf.SLOTS:
+                    payload = cli("launch", n, slot, *args)
+                    self.assertEqual("acceptEdits", payload["permission_mode"])
+                    ticket = payload["ticket"]
+                    self.assertIn(f"PF join {ticket} once", payload["prompt"])
+                    if slot == 1 and start["first_only"]:
+                        # A host refusal creates no session. Retain this very payload for the user switch.
+                        for other in (2, 3, 4, 5):
+                            with self.assertRaisesRegex(ValueError, "first worker joined"):
+                                cli("launch", n, other, *args)
+                        state = cli("sessions", n)
+                        self.assertEqual(([1], []), (state["submitted"], state["joined"]))
+                        prompt = payload["prompt"]
+                        for ask in (True, False):
+                            refusal = cli("sessions", n, "--approval-required", ticket)
+                            self.assertEqual(ask, refusal["ask_for_auto"])
+                        # The launcher now sees Auto. Only the original prompt has the reserved ticket.
+                        self.assertEqual([ticket], cli("sessions", n)["pending_tickets"])
+                        self.assertIn(f"PF join {refusal['ticket']} once", prompt)
+                        with self.assertRaisesRegex(ValueError, "already submitted"):
+                            cli("launch", n, slot, *args)
+                        self.assertEqual([n], cli("status")["open_sessions"])
+                    tickets.append(ticket)
+                    cli("join", ticket)
+                    observed.extend(["--worker-mode", ticket + ("=default" if slot == 2 else "=acceptEdits")])
+                self.assertEqual(5, len(set(tickets)))
+                with self.assertRaisesRegex(ValueError, "pending Claude"):
+                    cli("sessions", n, "--approval-required", tickets[0])
+                state = cli("sessions", n, "--activate", "1,2,3,4,5", *observed)
+                self.assertEqual(list(pf.SLOTS), state["active"])
+                for slot, ticket in enumerate(tickets, 1):
+                    self.assertEqual("discover", cli("--worker", ticket, "next", slot)["action"])
+                item = f.draft(t.spec(1))
+                ready = f.ready(*claim_and_edit(f, hub, item)[:-1], False)
+                hub.runs = [run(ready["sha"])]
+                worker = ("--worker", tickets[item["slot"] - 1])
+                self.assertEqual("merge", cli(*worker, "next", item["slot"])["action"])
+                self.assertTrue(cli(*worker, "merge", item["number"], item["slot"], ready["sha"])["merged"])
+                self.assertEqual(list(pf.SLOTS), cli("sessions", n)["active"])
+
+    def test_switch_request_survives_replacement_and_rejects_stale_or_draining_tickets(self):
+        with fixture():
+            args = options()
+            n = cli("start", *args, "--host-mode", "default")["run"]
+            one = launch(n, 1, args)
+            self.assertTrue(cli("sessions", n, "--approval-required", one)["ask_for_auto"])
+            cli("sessions", n, "--retire", 1, "--stopped")
+            new = launch(n, 1, args)
+            with self.assertRaisesRegex(ValueError, "pending Claude"):
+                cli("sessions", n, "--approval-required", one)
+            self.assertFalse(cli("sessions", n, "--approval-required", new)["ask_for_auto"])
+            self.assertEqual([new], cli("sessions", n)["pending_tickets"])
+            cli("sessions", n, "--drain")
+            self.assertTrue(cli("sessions", n)["finishing"])
+            with self.assertRaisesRegex(ValueError, "pending Claude"):
+                cli("sessions", n, "--approval-required", new)
+
+    def test_actual_modes_required_for_both_activation_paths_and_replacements(self):
+        with fixture() as (f, hub):
+            args = options()
+            with patch.dict(os.environ, CLAUDE_CODE_REMOTE="true"):
+                n = cli("start", *args, "--host-mode", "auto")["run"]
+            # The check survives a launcher change, including one without the cloud environment flag.
+            one, two = [launch(n, slot, args) for slot in (1, 2)]
+            cli("join", one)
+            cli("join", two)
+            for mode in (None, "auto", "plan", "unknown", "bypassPermissions"):
+                flags = ("--worker-mode", one + "=" + mode) if mode else ()
+                with self.assertRaisesRegex(ValueError, "verify slots"):
+                    cli("sessions", n, "--activate", "1", *flags)
+                result = cli("sessions", n, "--activate-joined", *flags)
+                self.assertEqual(([], [1, 2]), (result["active"], result["mode_pending"]))
+            good = ("--worker-mode", one + "=acceptEdits")
+            with self.assertRaisesRegex(ValueError, "current joined"):
+                cli("sessions", n, "--activate-joined", *good, *good)
+            partial = cli("sessions", n, "--activate-joined", *good, "--worker-mode", two + "=auto")
+            self.assertEqual(([1], [2]), (partial["active"], partial["mode_pending"]))
+            cli("sessions", n, "--retire", 1, "--stopped")
+            replacement = cli("launch", n, 1, *args)
+            self.assertEqual("acceptEdits", replacement["permission_mode"])
+            cli("join", replacement["ticket"])
+            with self.assertRaisesRegex(ValueError, "current joined"):
+                cli("sessions", n, "--activate", "1", *good)
+            self.assertEqual([], cli("sessions", n)["active"])
+            new = ("--worker-mode", replacement["ticket"] + "=default")
+            self.assertEqual([1], cli("sessions", n, "--activate", "1", *new)["active"])
 
     def test_host_attribution_does_not_break_the_session_record(self):
         note = "\n\n---\n_Generated by [Claude Code](https://claude.ai/code%s)_"

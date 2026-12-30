@@ -1,4 +1,4 @@
-"""PreToolUse and Stop hook for Claude Code: keep PR-Factory workers on limited tests and at work.
+"""Claude Code worker hooks for approval requests, limited tests and idle turns.
 
 It acts only in worker sessions. PreToolUse refuses a command that runs a full test suite or a large part of it,
 waits in the foreground or prints very large files.
@@ -63,6 +63,11 @@ def on_stop(call, prompt):
 
 
 def decide(call):
+    if call["hook_event_name"] == "PermissionRequest":
+        decision = cards.decide(call)
+        if decision:
+            return dict(hookSpecificOutput=dict(hookEventName="PermissionRequest", decision=decision))
+        return None
     prompt = cards.first_prompt(call["transcript_path"])
     if not prompt.lstrip().startswith(cards.WORKER):
         return None
