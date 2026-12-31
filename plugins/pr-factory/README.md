@@ -44,6 +44,8 @@ In Claude Code, use `/pr-factory:request` and `/pr-factory:start` for the two ma
 
 ## Access and data
 
+On verified private repositories, `start` checks [connected project sources](skills/pr-factory/references/inbox.md) at launch and every 30 minutes. Available work mail, chat, design files, documents and meeting notes can lead to verified Draft PRs. The host must already allow scoped reads. Use `start --no-sources` to exclude these sources.
+
 Workers receive only identifiers for third-party feedback by default. To enable automated review reports from a specific GitHub bot, provide its numeric user ID explicitly at launch. Verify findings against the code before acting.
 
 Environment-only access tokens are not forwarded, except to gh in Claude Code cloud sessions, where the session supplies them. The helper uses Git and gh to update branches, labels, assignees, comments and pull requests. Project test commands execute locally under your account. Use a trusted checkout. The plugin has no remote service, embedded credentials, automatic hooks or separate task database. The setup PR separates static, hourly and full tests. External settings, mandatory checks and permission to merge depend on the repository. A merge can trigger your existing deployment.

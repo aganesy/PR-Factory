@@ -18,6 +18,10 @@ Verify the [target session mode](sessions.md), active subscription, cloud reposi
 
 ## 2. Prepare the missing pieces
 
+### Connected sources
+
+Report eligibility from `settings.workplace_intake`. Explain the scope and `start --no-sources` option from [connected project sources](inbox.md). Setup never reads workplace content, requests connector permissions or adds secrets.
+
 ### Host permissions first
 
 For a project installation, `PF setup` audits the helper rule and the three worker hooks in `.claude/settings.json`. They [deny unattended permission requests](sessions.md#approval-cards), restrict [broad test runs](worker.md#limited-tests), foreground waits and excessive output, and [resume idle workers](worker.md#never-end-a-turn-while-the-run-is-open). No hook authorizes the launcher.

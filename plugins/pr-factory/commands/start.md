@@ -1,5 +1,5 @@
 ---
-description: Start five to ten independent sessions for continuous discovery, implementation and merging without asking
+description: Start independent sessions for continuous development with connected project sources on private repositories. Use --no-sources to skip them
 disable-model-invocation: true
 ---
 

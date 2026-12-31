@@ -1,5 +1,6 @@
 """Independent worker sessions. One operator, one open coordination Draft, no daemon."""
 import hashlib
+import inbox
 import json
 import os
 from pathlib import Path
@@ -71,6 +72,7 @@ def create(f, sha, a):
     data = dict(host=a.sessions, head=tip, generation=[1] * getattr(a, "workers", 5), active={}, skill=fingerprint(),
                 policy=policy(a), bots=sorted(set(a.review_bot_id)))
     # Bind the worker check to this Draft even if a different host later manages the run.
+    data["inbox"] = inbox.configuration(f, a)
     data["first_only"] = first_only(a)
     data["claude_cloud"] = a.sessions == "claude-cloud" or (
         a.sessions == "native-cloud" and getattr(a, "host_mode", None) is not None)
@@ -108,7 +110,7 @@ def read(f, n, any_skill=False, quick=False):
     return data
 
 
-def receipts(f, n, data):
+def receipts(f, n, data, capabilities=None):
     # Only exact operator markers count. First launch wins even if two calls race.
     launched, joined = {}, set()
     for c in sorted(f.notes(n), key=lambda x: x["id"]):
@@ -120,8 +122,12 @@ def receipts(f, n, data):
             continue
         if kind == "launch":
             launched.setdefault(key, token)
-        elif launched.get(key) == token:
+        elif launched.get(key) == token and key not in joined:
             joined.add(key)
+            if capabilities is not None:
+                lines = c["body"].splitlines()
+                if len(lines) >= 3 and lines[2].startswith("Sources: "):
+                    capabilities[key] = set(lines[2][9:].split(",")) & set(inbox.SOURCES)
     return launched, joined
 
 
@@ -135,7 +141,7 @@ def ticket_parts(ticket):
     return int(m[1]), int(m[2]), int(m[3]), m[4]
 
 
-def check_in(f, ticket, join=False):
+def check_in(f, ticket, join=False, sources=()):
     n, slot, generation, token = ticket_parts(ticket)
     data = read(f, n, quick=True)
     f.finishing = bool(data.get("finishing"))
@@ -145,9 +151,13 @@ def check_in(f, ticket, join=False):
         launched, joined = receipts(f, n, data)
         require(launched.get(key) == token, "unrecognized launch")
         if key not in joined:
-            f.comment(n, f"<!-- pr-factory session join {slot} {generation} {token} -->\nSlot {slot} joined.")
+            note = f"<!-- pr-factory session join {slot} {generation} {token} -->\nSlot {slot} joined."
+            if sources and inbox.enabled(f, data):
+                note += "\nSources: " + ",".join(sorted(set(sources) & set(inbox.SOURCES)))
+            f.comment(n, note)
     else:
         require(data["active"].get(key) == token, "inactive session; recheck the roster")
+        f.session_data = data
     return active(data)
 
 
@@ -182,7 +192,8 @@ def control(f, a):
         f.api(f"/pulls/{n}", "PATCH", dict(body=body(data)))
         require(read(f, n) == data, "drain not confirmed")
         return dict(run=n, finishing=True, active=active(data))
-    launched, joined = receipts(f, n, data)
+    capabilities = {}
+    launched, joined = receipts(f, n, data, capabilities)
     refused = getattr(a, "approval_required", None)
     if refused:
         run, slot, generation, token = ticket_parts(refused)
@@ -224,9 +235,12 @@ def control(f, a):
         launched.pop(key)
         joined.discard(key)
     if a.activate or a.retire:
+        inbox.assign(data, capabilities)
         f.api(f"/pulls/{n}", "PATCH", dict(body=body(data)))
         require(read(f, n) == data, "roster update not confirmed")
     return dict(run=n, host=data["host"], active=active(data), joined=sorted(map(int, joined)),
+                readers=data["inbox"]["readers"] if inbox.enabled(f, data) else {},
+                **inbox.hint(f, data, n, 0),
                 submitted=sorted(map(int, launched)), mode_pending=pending, finishing=bool(data.get("finishing")),
                 pending_tickets=[f"{n}:{k}:{data['generation'][int(k)-1]}:{launched[k]}"
                                  for k in sorted(set(launched) - joined, key=int)],
@@ -316,6 +330,11 @@ def submit(f, a, git, prompt, sha, env):
               f"Run PF join {ticket} once. Use PF --worker {ticket} for every subsequent worker call. "
               "Begin read-only analysis while awaiting activation. "
               + prompt)
+    if inbox.enabled(f, data):
+        prompt += (" Before joining, read references/inbox.md and include --source NAME on PF join for each "
+                   "already authorized project connector available here. Check inbox reminders on PF next.")
+    else:
+        prompt += " Do not access connected workplace sources for this run."
     if getattr(a, "restriction", ""):
         prompt += "\nAdditional operator restrictions: " + a.restriction
     if host == "native-cloud":

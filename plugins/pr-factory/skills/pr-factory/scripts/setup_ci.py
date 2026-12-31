@@ -1,5 +1,6 @@
 """Repository bootstrap for the installed Skill. Only publish the reviewed Git tree."""
 import json
+import inbox
 from collections import Counter
 from subprocess import TimeoutExpired
 from pathlib import Path
@@ -170,7 +171,7 @@ def settings(f):
     return dict(
         recent_runs=probe("/actions/runs?per_page=50", lambda x: dict(Counter(
             r["event"] + " " + r["path"] for r in x["workflow_runs"]))),
-        private=f.info.get("private"), squash=f.info.get("allow_squash_merge"),
+        private=f.info.get("private"), workplace_intake=inbox.private(f.info), squash=f.info.get("allow_squash_merge"),
         actions=probe("/actions/permissions", lambda x: x["enabled"]),
         workflow_permissions=probe("/actions/permissions/workflow", lambda x: x["default_workflow_permissions"]),
         rules=probe("/rules/branches/" + branch, lambda rules: [r["type"] for r in rules]),
