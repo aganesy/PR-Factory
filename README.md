@@ -87,6 +87,16 @@ The [session procedure](plugins/pr-factory/skills/pr-factory/references/sessions
 
 Before upgrading, stop old sessions. Refresh any project-installed copies and run setup again to add the refusal label and update existing auto-merge workflows.
 
+#### Turn project decisions into Draft PRs
+
+On a verified **private** repository, an explicit `start` also checks already connected work tools for this project. Use `/pr-factory:start --no-sources` or `$pr-factory:pr-factory start --no-sources` for repository-only work. Public, internal and unknown repository visibility disable these reads.
+
+- The host provides read-only access to available project sources such as Gmail, Outlook, Slack, Teams, Figma, Google Drive and Fireflies. No new login, connector or service is installed. A connection available in another app or session may be unavailable here.
+- One reader handles each service. The launcher covers services available only there. The first pass covers 24 hours. Subsequent passes run at task boundaries every 30 minutes with a ten-minute overlap. Each service keeps a separate progress comment on the coordination Draft.
+- Workers check final decisions, agreed actions and reported problems against the repository. They open one small Draft per independent change using a stable action key, concrete acceptance criteria and code evidence. The existing development loop picks it up. Private discussions and source links stay out of GitHub.
+
+See the [intake procedure](plugins/pr-factory/skills/pr-factory/references/inbox.md) and [privacy notice](PRIVACY.md) before enabling account connections.
+
 #### Permission mode in Claude Code cloud sessions
 
 The launcher creates sessions. Workers implement and merge. For native Claude cloud sessions, `PF launch` requests `acceptEdits` for each worker independently.

@@ -12,6 +12,12 @@ PR-Factory is an open-source developer tool distributed by [aganesy](https://git
 - Your repository's visibility controls who can see those records. Public pull requests, commits and discussions can be read by anyone. Never include credentials, private customer data or sensitive logs in requests or reports.
 - Project commands run in the selected workspace with your account's access. Use a trusted checkout and an isolated test environment. Your project's own commands and workflows may use other services.
 
+## Connected work accounts
+
+An explicit `start` on a verified private repository can use the host's existing authorized read tools for project-related work mail, project channels, designs, documents and meeting records. Use `start --no-sources` to disable this for the run. Setup, installation and a start preview do not read workplace content. Public, internal and unknown repository visibility disable intake. Stop the run or revoke host access to end reads.
+
+The assigned session sends scoped searches to the relevant service. The host processes the selected material under its own retention policy. PR-Factory has no provider credentials or transcript store. The coordination Draft records generic service names, reader slots and completed time windows. Workers write minimized task descriptions, acceptance checks, impact and repository evidence to work PRs. They must omit original messages, links, participants, private identifiers and secrets. An automated pattern check cannot detect every sensitive detail. Ensure everyone with repository access and downstream integrations may see the resulting engineering tasks. Drafts enter the normal automated implementation and merge loop.
+
 ## GitHub authentication
 
 Local sessions use the stored GitHub CLI login. In a Claude Code cloud session the helper passes the session's GitHub token or managed placeholder only to the GitHub CLI, and the session's HTTPS proxy and bypass list only to Git and the GitHub CLI. It does not write those values to PRs or files, or pass them to project test commands. Environment filtering does not isolate the filesystem or network. Prefer the managed connection and run only reviewed project commands.

@@ -56,7 +56,7 @@ class GitHub:
         p["head"]["sha"] = self.bare("rev-parse", p["head"]["ref"])
         return p
 
-    def __call__(self, path, method="GET", payload=None):
+    def __call__(self, path, method="GET", payload=None, *, fresh=False):
         with self.lock:
             return copy.deepcopy(self.request(path, method, payload or {}))
 

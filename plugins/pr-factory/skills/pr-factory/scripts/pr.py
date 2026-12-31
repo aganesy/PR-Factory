@@ -1,6 +1,7 @@
 """Stateless PR-Factory operations. GitHub owns all shared state."""
 import argparse
 import discovery
+import inbox
 import limits
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -329,7 +330,7 @@ def remember(key, value):
     return value
 
 
-def request(path, method="GET", payload=None):
+def request(path, method="GET", payload=None, *, fresh=False):
     until = recall("rate limit")
     if until and time.time() < until <= time.time() + 3700:
         # Asking an exhausted API again only prolongs the wait.
@@ -338,7 +339,7 @@ def request(path, method="GET", payload=None):
     if creates and creation_limit():
         raise CreationLimited(LIMITED.format(monitor.iso(creation_limit())))
     try:
-        return exchange(path, method, payload)
+        return exchange(path, method, payload, fresh=fresh)
     except RateLimited as exc:
         if creates and isinstance(exc, CreationLimited):
             # Refused attempts of ten slots can keep the limit alive, so each slot asks less and less often.
@@ -358,7 +359,7 @@ def creation_limit():
     return until if until and time.time() < until <= time.time() + 3700 else None
 
 
-def exchange(path, method, payload):
+def exchange(path, method, payload, *, fresh=False):
     # The only GraphQL call is a query, a read that uses POST.
     if method != "GET" and path != "graphql":
         pace()
@@ -372,7 +373,7 @@ def exchange(path, method, payload):
         try:
             tag, body = json.loads(file.read_text(encoding="utf-8"))
             # A cloud session keeps its account and repository. Every helper call starts with these two reads.
-            if (cloud() and re.fullmatch(r"user|repos/[^/]+/[^/?]+", path)
+            if (not fresh and cloud() and re.fullmatch(r"user|repos/[^/]+/[^/?]+", path)
                     and 0 <= time.time() - file.stat().st_mtime < 600):
                 return body
             cmd.extend(("-H", "If-None-Match: " + tag))
@@ -579,15 +580,17 @@ def require_text(value, name, limit=8000):
 
 
 class Factory:
-    def __init__(self, repo):
+    def __init__(self, repo, *, fresh=False):
         origin(repo)
         self.early = {}
         self.finishing = False
         self.repo = repo
-        actor = request("user")
+        # Workplace scans must revalidate identity and visibility even within the cloud cache lifetime.
+        options = {"fresh": True} if fresh and cloud() else {}
+        actor = request("user", **options)
         check(isinstance(actor, dict) and actor.get("login"), "cannot verify the GitHub account")
         self.me = actor["login"]
-        info = self.api("")
+        info = request(f"repos/{repo}", **options)
         check(info["full_name"].lower() == repo.lower() and (info.get("permissions") or {}).get("push")
               and not info["archived"], "expected a writable repository")
         self.authentication = "Claude cloud" if cloud() else "stored GitHub CLI login"
@@ -1758,7 +1761,17 @@ def args():
     cli.add_argument("--worker", help="bind calls to an activated PR-Factory session ticket")
     cli.add_argument("--repo", help="pin operations to the detected GitHub repository")
     sub = cli.add_subparsers(required=True, dest="cmd")
-    sub.add_parser("join").add_argument("ticket")
+    join = sub.add_parser("join")
+    join.add_argument("ticket")
+    join.add_argument("--source", choices=inbox.SOURCES, action="append", default=[])
+    intake = sub.add_parser("inbox")
+    intake.add_argument("number", type=int, help="active coordination Draft")
+    intake_action = intake.add_mutually_exclusive_group()
+    intake_action.add_argument("--draft", choices=inbox.SOURCES)
+    intake_action.add_argument("--complete", choices=inbox.SOURCES)
+    intake.add_argument("--until", help="original UTC scan boundary")
+    intake.add_argument("--sha", help="verified default commit")
+    intake.add_argument("--verified", action="store_true", help="checked relevance, audience and redaction")
     ctl = sub.add_parser("sessions")
     ctl.add_argument("number", type=int)
     action = ctl.add_mutually_exclusive_group()
@@ -1796,6 +1809,10 @@ def args():
                 cmd.add_argument("run", type=int)
                 cmd.add_argument("slot", type=int, choices=EVERY)
             else:
+                sources = cmd.add_mutually_exclusive_group()
+                sources.add_argument("--source", choices=inbox.SOURCES, action="append", default=[],
+                                     help="authorized launcher connector (repeat for each service)")
+                sources.add_argument("--no-sources", action="store_true", help="disable all workplace intake")
                 cmd.add_argument("--running", type=active_slots, default=())
                 cmd.add_argument("--workers", type=int, choices=EVERY, default=len(SLOTS),
                                  help="sessions in this run (default 5)")
@@ -1888,17 +1905,17 @@ def main(a):
         sha = git("rev-parse", "HEAD")
         return dict(repo=a.repo, local_head=sha, github="not checked; cannot authorize start",
                     **setup_ci.inventory(git, sha, a.daily_prs))
-    f = Factory(a.repo)
+    f = Factory(a.repo, fresh=cmd in ("inbox", "setup", "start", "launch", "join", "sessions"))
     f.active = getattr(a, "active", SLOTS)
     if cmd == "sessions":
         check(not getattr(a, "worker", None), "launcher only")
         return sessions.control(f, a)
     if cmd == "join":
         check(not getattr(a, "worker", None), "use the original ticket to join")
-        return dict(active=sessions.check_in(f, a.ticket, join=True), finishing=f.finishing)
+        return dict(active=sessions.check_in(f, a.ticket, join=True, sources=getattr(a, "source", ())), finishing=f.finishing)
     if getattr(a, "worker", None):
         check(cmd not in ("start", "launch", "setup", "handoff"), "launcher only")
-        _, worker_slot, _, _ = sessions.ticket_parts(a.worker)
+        run_number, worker_slot, _, _ = sessions.ticket_parts(a.worker)
         check(getattr(a, "slot", worker_slot) == worker_slot, "wrong session slot")
         f.ticket = a.worker
         f.active = tuple(sessions.check_in(f, f.ticket))
@@ -1906,6 +1923,13 @@ def main(a):
             sessions.check_bots(f, f.ticket, a.review_bot_id)
     elif cmd in ("next", "claim", "merge", "propose", "ready"):
         check(not sessions.opened(f), "use the active worker ticket for this run")
+    if cmd == "inbox":
+        if f.ticket:
+            check(a.number == run_number, "wrong session run")
+            return inbox.operate(f, a, f.session_data, worker_slot, git, sys.stdin)
+        data = sessions.read(f, a.number)
+        f.active = sessions.active(data)
+        return inbox.operate(f, a, data, 0, git, sys.stdin)
     if cmd == "setup":
         import setup_ci
         return setup_ci.setup(f, a, git, run, LABELS, cloud())
@@ -1968,7 +1992,7 @@ def main(a):
                 return sessions.submit(f, a, git, prompt(a.slot), current, env)
             run_number = sessions.create(f, current, a)
             return dict(repo=f.repo, actor=f.me, base=f.base, ci=mode, run=run_number, backend=backend,
-                        first_only=sessions.first_only(a),
+                        first_only=sessions.first_only(a), workplace_intake=inbox.permitted(f, a),
                         discovery_sha=current, permissions=host, vacant=free, in_progress=progress)
         return dict(repo=f.repo, actor=f.me, base=f.base, ci=mode, vacant=free,
                     discovery_sha=current, permissions=host, prompts=[prompt(s) for s in free],
@@ -2015,7 +2039,8 @@ def main(a):
                 job.update(claimed=False, claim_error=str(exc)[:300])
                 if "just claiming" in str(exc) and not last:
                     time.sleep(3)  # Then its label shows and the next choice leaves it out.
-        return dict(job, active=list(f.active), **capacity())
+        reminder = inbox.hint(f, f.session_data, run_number, worker_slot) if f.ticket else {}
+        return dict(job, active=list(f.active), **reminder, **capacity())
     if cmd == "propose":
         job = f.propose(a.slot, a.step, a.sha, json.load(sys.stdin), a.claim)
         if not a.claim or not job["created"]:

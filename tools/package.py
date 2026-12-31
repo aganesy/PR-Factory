@@ -15,12 +15,13 @@ RELATIVE = "./plugins/pr-factory"
 TEMPLATES = tuple(f"assets/pr-factory-{name}.yml" for name in ("static", "hourly", "tests"))
 SKILL_FILES = ("LICENSE", "SKILL.md", "references/operations.md", "references/worker.md",
                "scripts/pr.py", "scripts/sessions.py", "references/sessions.md",
+               "scripts/inbox.py", "references/inbox.md",
                "scripts/cards.py", "scripts/discovery.py", "scripts/guard.py", "scripts/limits.py", "scripts/monitor.py", "scripts/route.py", "scripts/setup_ci.py", "references/setup.md", *TEMPLATES)
 PORTABLE = ("plugin.json", "LICENSE", "README.md", "assets/icon.png",
             *("skills/pr-factory/" + f for f in SKILL_FILES))
 COMMANDS = {
     "setup": ("Audit CI costs and host permissions and prepare a PR for repository setup", ""),
-    "start": ("Start five to ten independent sessions for continuous discovery, implementation and merging without asking", ""),
+    "start": ("Start independent sessions for continuous development with connected project sources on private repositories. Use --no-sources to skip them", ""),
     "request": ("Refine a request and create small draft PRs without starting workers", "<change>"),
     "answer": ("Answer an outstanding draft PR question", "<number> <answer>"),
     "status": ("Show assignments and worker status", ""),
