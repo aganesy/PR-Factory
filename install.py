@@ -15,9 +15,8 @@ def project_command(command):
 
 
 def project_files(claude_project):
-    for host in ((".claude",) if claude_project else (".claude", ".agents")):
-        for rel in SKILL_FILES:
-            yield f"{host}/skills/pr-factory/{rel}", (SKILL / rel).read_bytes(), rel
+    for rel in SKILL_FILES:
+        yield f".claude/skills/pr-factory/{rel}", (SKILL / rel).read_bytes(), rel
     if claude_project:
         for name in COMMANDS:
             command = (PLUGIN / "commands" / (name + ".md")).read_bytes()
@@ -64,9 +63,9 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("target", type=Path)
     p.add_argument("--dry-run", action="store_true")
-    p.add_argument("--route", action="store_true", help="also append intake instructions to AGENTS.md and CLAUDE.md")
+    p.add_argument("--route", action="store_true", help="also append intake instructions to CLAUDE.md")
     p.add_argument("--claude-project", action="store_true",
-                   help="install only the Claude skill and seven project command wrappers")
+                   help="include the seven Claude Code project command wrappers")
     p.add_argument("--upgrade-from", type=Path,
                    help="replace changed skill files only if they match the trusted previous skill or extracted Claude plugin")
     args = p.parse_args()

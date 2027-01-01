@@ -20,6 +20,6 @@ Local sessions use the stored GitHub CLI login. In a Claude Code cloud session t
 
 Local Git worktrees and host session records can remain after a run. GitHub stores PRs, branches, commits and workflow records according to its own and the repository owner's policies. PR-Factory imposes no independent retention period. Stop the workers before removing local worktrees, preserve any unsent changes, and use your host and GitHub controls to manage stored data and revoke access. Removing the plugin does not delete GitHub records.
 
-See the privacy notices of [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement), [Anthropic](https://www.anthropic.com/legal/privacy) and [OpenAI](https://openai.com/policies/privacy-policy) for their processing. Installation tools may collect their own usage metrics.
+See the privacy notices of [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) and [Anthropic](https://www.anthropic.com/legal/privacy) for their processing. Installation tools may collect their own usage metrics.
 
 For questions contact the maintainer via [project support](https://github.com/aganesy/PR-Factory/issues). Use only non-sensitive details in public inquiries.

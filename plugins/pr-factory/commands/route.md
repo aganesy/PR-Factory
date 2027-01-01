@@ -1,5 +1,5 @@
 ---
-description: Opt in to PR-Factory routing in AGENTS.md and CLAUDE.md
+description: Opt in to PR-Factory routing in CLAUDE.md
 disable-model-invocation: true
 ---
 

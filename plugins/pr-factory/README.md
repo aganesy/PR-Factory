@@ -4,7 +4,7 @@ Start five independent coding sessions, or up to ten on request, on a GitHub rep
 
 ## Requirements
 
-Use Python 3.10+, Git, a stored GitHub CLI login (`gh auth login`, not needed in Claude Code cloud sessions) and a host with independent cloud sessions or official local clients. Open the session at the root of the target checkout. PR-Factory identifies the repository from origin. Fetch and push must point to the same GitHub.com repository. Use the same GitHub account for all workers. Setup uses PyYAML 6 and Bash. Check your plan, workspace permissions and CI before starting.
+Use Python 3.10+, Git, a stored GitHub CLI login (`gh auth login`, not needed in Claude Code cloud sessions) and Claude Code with independent cloud sessions or a local CLI. Open the session at the root of the target checkout. PR-Factory identifies the repository from origin. Fetch and push must point to the same GitHub.com repository. Use the same GitHub account for all workers. Setup uses PyYAML 6 and Bash. Check your plan, workspace permissions and CI before starting.
 
 ## Installation
 
@@ -14,13 +14,6 @@ Claude Code
 /plugin marketplace add aganesy/PR-Factory
 /plugin install pr-factory@aganesy
 /reload-plugins
-```
-
-Codex CLI
-
-```bash
-codex plugin marketplace add aganesy/PR-Factory
-codex plugin add pr-factory@aganesy
 ```
 
 ### Claude Code cloud sessions
@@ -38,7 +31,7 @@ Select **pr-factory** in your host, then provide an operation.
 - `start` needs no task. It authorizes repository-wide discovery, implementation and merging through PRs until you stop it. Workers never ask for approval. They take the recommended option and record it on the PR. Workers return to local investigation when nothing is actionable. Continuous analysis uses subscription quota.
 - `answer <number> <text>` resolves a question you left open during intake.
 - `status` shows work. `stop` stops the workers in their original host.
-- `route` separately opts in to appending intake instructions to `AGENTS.md` and `CLAUDE.md`. Installation and setup leave those files alone.
+- `route` separately opts in to appending intake instructions to `CLAUDE.md`. Installation and setup leave this file alone.
 
 In Claude Code, use `/pr-factory:request` and `/pr-factory:start` for the two main operations. Keep the launch session open. Keep one coordination Draft open per run. The host confirms distinct session IDs. Cloud workspaces separate the workers' execution environments. Local sessions share machine resources. See [session setup, limits and controls](skills/pr-factory/references/sessions.md). Before upgrading, stop workers, refresh project installations and rerun setup for the `merge:refused` label and static workflow.
 
