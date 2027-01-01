@@ -96,7 +96,7 @@ class Release(unittest.TestCase):
                     subprocess.run(["bash", "-n"], input=step["run"], text=True, check=True)
 
     def test_same_version_push_and_old_release(self):
-        manifest = self.root / "plugins/pr-factory/plugin.json"
+        manifest = self.root / "plugins/pr-factory/.claude-plugin/plugin.json"
         manifest.parent.mkdir(parents=True)
         manifest.write_text(json.dumps({"version": self.version}))
         script = next(x["run"] for x in self.verify["steps"] if x.get("id") == "candidate")
@@ -132,6 +132,15 @@ class Release(unittest.TestCase):
                                 capture_output=True, cwd=self.root, env=dict(self.env, **options))
         return result.returncode
 
+    def test_release_rejects_checksum_list_with_retired_portable_archive(self):
+        extra = self.root / "dist" / f"pr-factory-portable-{self.version}.zip"
+        extra.write_bytes(b"stale")
+        with self.check.open("a") as out:
+            out.write(hashlib.sha256(extra.read_bytes()).hexdigest() + "  " + extra.name + "\n")
+        checksum = hashlib.sha256(self.check.read_bytes()).hexdigest()
+        self.assertNotEqual(self.run_publish(CHECKSUM=checksum), 0)
+        self.assertFalse((self.root / "calls").exists())
+
     def test_no_release_on_stale_head_reused_tag_or_tamper(self):
         self.assertNotEqual(self.run_publish(TIP="b"*40), 0)
         self.assertNotEqual(self.run_publish(OLD="refs/tags/v" + self.version), 0)
@@ -147,6 +156,7 @@ class Release(unittest.TestCase):
         self.assertEqual(self.run_publish(STABLE="b"*40), 0)
         release, advance = calls.read_text().splitlines()[1:]
         self.assertIn("--target " + self.env["GITHUB_SHA"], release)
+        self.assertNotIn("portable", release)
         for path in self.files + [self.check]:
             self.assertIn(path.name, release)
         self.assertIn("force=false", advance)

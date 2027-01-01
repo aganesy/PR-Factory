@@ -284,12 +284,12 @@ class Repository(unittest.TestCase):
         install.install(Path.cwd())
         self.assertFalse(install.install(Path.cwd()))
         self.assertTrue(Path("AGENTS.md").read_text().startswith("Keep this\n"))
-        for d in (".agents", ".claude"):
-            skill = Path(d, "skills/pr-factory/SKILL.md").read_text()
-            self.assertTrue(skill.startswith("---\nname: pr-factory\n"))
-            self.assertIn("start", skill)
-            self.assertIn("request", skill)
-        target = Path(".agents/skills/pr-factory/scripts/pr.py")
+        self.assertFalse(Path(".agents").exists())
+        skill = Path(".claude/skills/pr-factory/SKILL.md").read_text()
+        self.assertTrue(skill.startswith("---\nname: pr-factory\n"))
+        self.assertIn("start", skill)
+        self.assertIn("request", skill)
+        target = Path(".claude/skills/pr-factory/scripts/pr.py")
         old = target.read_bytes()
         try:
             target.write_text("local changes")

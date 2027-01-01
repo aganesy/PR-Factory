@@ -23,23 +23,26 @@ class Distribution(unittest.TestCase):
     def test_english_repository_and_packaged_text(self):
         paths = [ROOT / "README.md", ROOT / "PRIVACY.md", ROOT / "docs/distribution.md",
                  ROOT / "install.py", *package.generated()]
-        paths.extend(package.PLUGIN / name for name in set(package.PORTABLE + package.CLAUDE))
+        paths.extend(package.PLUGIN / name for name in package.CLAUDE)
         for path in set(paths):
             if path.suffix != ".png":
                 self.assertNotRegex(path.read_text(encoding="utf-8"),
                                     r"[\u3040-\u30ff\u3400-\u9fff\uff66-\uff9f]", str(path))
 
-    def test_both_catalogs_point_to_one_plugin(self):
+    def test_only_claude_lists_plugin_even_after_sync(self):
         version = package.check()
         cc = read(ROOT / ".claude-plugin/marketplace.json")
         cx = read(ROOT / ".agents/plugins/marketplace.json")
         self.assertEqual(cc["name"], cx["name"])
-        for catalog, source in [(cc, cc["plugins"][0]["source"]),
-                                (cx, cx["plugins"][0]["source"]["path"])]:
-            self.assertEqual((ROOT / source).resolve(), package.PLUGIN)
-            self.assertEqual([x["name"] for x in catalog["plugins"]], ["pr-factory"])
-        for path in (".claude-plugin/plugin.json", "plugin.json"):
-            self.assertEqual(read(package.PLUGIN / path)["version"], version)
+        self.assertEqual(cx["plugins"], [])
+        synced = package.generated()[ROOT / ".agents/plugins/marketplace.json"]
+        self.assertEqual(json.loads(synced), cx)
+        self.assertEqual([x["name"] for x in cc["plugins"]], ["pr-factory"])
+        self.assertEqual((ROOT / cc["plugins"][0]["source"]).resolve(), package.PLUGIN)
+        self.assertEqual(cc["plugins"][0]["version"], version)
+        self.assertEqual(read(package.PLUGIN / ".claude-plugin/plugin.json")["version"], version)
+        self.assertFalse((package.PLUGIN / "plugin.json").exists())
+        self.assertFalse((package.PLUGIN / ".codex-plugin").exists())
         self.assertEqual(read(ROOT / "skills.sh.json")["paths"], ["./plugins/pr-factory/skills"])
         self.assertEqual(list(package.PLUGIN.rglob("SKILL.md")), [package.SKILL / "SKILL.md"])
 
@@ -48,6 +51,9 @@ class Distribution(unittest.TestCase):
             tmp = Path(td)
             first = package.build(tmp / "one")
             second = package.build(tmp / "two")
+            version = package.manifest()["version"]
+            self.assertEqual([p.name for p in first],
+                             [f"pr-factory-{kind}-{version}.zip" for kind in ("claude", "skill")])
             for a, b in zip(first, second, strict=True):
                 self.assertEqual(a.read_bytes(), b.read_bytes())
                 dest = tmp / a.stem
@@ -59,9 +65,8 @@ class Distribution(unittest.TestCase):
                         self.assertNotIn("__pycache__", name)
                         self.assertFalse(name.startswith(("tests/", "examples/", ".git/")))
                     archive.extractall(dest)
-                if "portable" in a.name:
-                    self.assertTrue((dest / "plugin.json").is_file())
-                    self.assertFalse((dest / ".claude-plugin").exists())
+                for path in ("plugin.json", ".agents", ".codex-plugin"):
+                    self.assertFalse((dest / path).exists())
                 if "claude" in a.name:
                     self.assertTrue((dest / ".claude-plugin/plugin.json").is_file())
                     self.assertTrue((dest / "commands/start.md").is_file())
@@ -114,12 +119,12 @@ class Distribution(unittest.TestCase):
             install.install(project)
             self.assertFalse((project / "AGENTS.md").exists())
             self.assertFalse((project / ".pr-factory").exists())
-            for host in (".agents", ".claude"):
-                dest = project / host / "skills/pr-factory"
-                for rel in package.SKILL_FILES:
-                    self.assertEqual((dest / rel).read_bytes(), (package.SKILL / rel).read_bytes())
-            script = project / ".agents/skills/pr-factory/scripts/route.py"
-            doc = project / "AGENTS.md"
+            self.assertFalse((project / ".agents").exists())
+            dest = project / ".claude/skills/pr-factory"
+            for rel in package.SKILL_FILES:
+                self.assertEqual((dest / rel).read_bytes(), (package.SKILL / rel).read_bytes())
+            script = dest / "scripts/route.py"
+            doc = project / "CLAUDE.md"
             doc.write_bytes(b"Keep me\r\n")
             for flag in ([], ["--dry-run"], ["--apply"], ["--apply"]):
                 subprocess.run([sys.executable, str(script), *flag], cwd=project,
@@ -128,7 +133,7 @@ class Distribution(unittest.TestCase):
                     self.assertEqual(doc.read_bytes(), b"Keep me\r\n")
             self.assertTrue(doc.read_bytes().startswith(b"Keep me\r\n"))
             self.assertEqual(doc.read_text().count("<!-- pr-factory:route -->"), 1)
-            self.assertTrue((project / "CLAUDE.md").exists())
+            self.assertFalse((project / "AGENTS.md").exists())
             self.assertFalse(install.install(project))
 
     def test_direct_install_requires_explicit_routing(self):
@@ -138,17 +143,33 @@ class Distribution(unittest.TestCase):
             cmd = [sys.executable, install.__file__, td]
             for extra in ([], ["--route", "--dry-run"], ["--route"]):
                 subprocess.run(cmd + extra, check=True, stdout=subprocess.PIPE)
-                for name in ("AGENTS.md", "CLAUDE.md"):
-                    self.assertEqual((project / name).exists(), extra == ["--route"])
+                self.assertEqual((project / "CLAUDE.md").exists(), extra == ["--route"])
+                self.assertFalse((project / "AGENTS.md").exists())
+                self.assertFalse((project / ".agents").exists())
+
+    def test_existing_codex_install_and_instructions_remain_untouched(self):
+        with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
+            project = Path(td)
+            subprocess.run(["git", "init", "-q", str(project)], check=True)
+            entry = project / ".agents/skills/pr-factory/SKILL.md"
+            entry.parent.mkdir(parents=True)
+            entry.write_bytes(b"Previous version")
+            doc = project / "AGENTS.md"
+            doc.write_bytes(b"Local instructions")
+            for commands in (False, True):
+                install.install(project, claude_project=commands, route=True)
+                self.assertEqual(doc.read_bytes(), b"Local instructions")
+                self.assertEqual(entry.read_bytes(), b"Previous version")
+                self.assertEqual(list(entry.parent.iterdir()), [entry])
 
     def test_changed_instructions_fail_before_copying(self):
         with tempfile.TemporaryDirectory() as td:
             project = Path(td)
             subprocess.run(["git", "init", "-q", str(project)], check=True)
-            doc = project / "AGENTS.md"
+            doc = project / "CLAUDE.md"
             content = "<!-- pr-factory:route -->\nlocal edits\n<!-- /pr-factory:route -->\n"
             doc.write_text(content)
-            with self.assertRaisesRegex(ValueError, "AGENTS.md"):
+            with self.assertRaisesRegex(ValueError, "CLAUDE.md"):
                 install.install(project, route=True)
             self.assertEqual(doc.read_text(), content)
             self.assertFalse((project / ".claude").exists())
@@ -157,13 +178,14 @@ class Distribution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             project = Path(td)
             subprocess.run(["git", "init", "-q", str(project)], check=True)
-            entry = project / ".agents/skills/pr-factory/SKILL.md"
+            entry = project / ".claude/skills/pr-factory/SKILL.md"
             entry.parent.mkdir(parents=True)
             entry.write_text("my skill")
             with self.assertRaisesRegex(ValueError, "SKILL.md"):
                 install.install(project)
             self.assertEqual(entry.read_text(), "my skill")
-            self.assertFalse((project / ".claude").exists())
+            self.assertEqual(list(entry.parent.iterdir()), [entry])
+            self.assertFalse((project / ".agents").exists())
             self.assertFalse((project / "AGENTS.md").exists())
 
 

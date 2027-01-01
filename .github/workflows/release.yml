@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [plugins/pr-factory/plugin.json]
+    paths: [plugins/pr-factory/.claude-plugin/plugin.json]
 
 permissions:
   contents: read
@@ -34,7 +34,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          manifest=plugins/pr-factory/plugin.json
+          manifest=plugins/pr-factory/.claude-plugin/plugin.json
           version=$(jq -er '.version' "$manifest")
           [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
@@ -105,7 +105,7 @@ jobs:
           set -euo pipefail
           cd dist
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          files=("pr-factory-claude-$VERSION.zip" "pr-factory-portable-$VERSION.zip" "pr-factory-skill-$VERSION.zip")
+          files=("pr-factory-claude-$VERSION.zip" "pr-factory-skill-$VERSION.zip")
           echo "$CHECKSUM  SHA256SUMS" | sha256sum --check --strict -
           sha256sum "${files[@]}" | cmp - SHA256SUMS
           repo="repos/$GH_REPO"

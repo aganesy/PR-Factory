@@ -1,4 +1,4 @@
-"""Sync marketplace descriptors, check the portable bundle and build reproducible ZIPs."""
+"""Sync marketplace descriptors, check the Claude Code bundle and build reproducible ZIPs."""
 import argparse
 import json
 import re
@@ -16,8 +16,6 @@ TEMPLATES = tuple(f"assets/pr-factory-{name}.yml" for name in ("static", "hourly
 SKILL_FILES = ("LICENSE", "SKILL.md", "references/operations.md", "references/worker.md",
                "scripts/pr.py", "scripts/sessions.py", "references/sessions.md",
                "scripts/cards.py", "scripts/discovery.py", "scripts/guard.py", "scripts/limits.py", "scripts/monitor.py", "scripts/route.py", "scripts/setup_ci.py", "references/setup.md", *TEMPLATES)
-PORTABLE = ("plugin.json", "LICENSE", "README.md", "assets/icon.png",
-            *("skills/pr-factory/" + f for f in SKILL_FILES))
 COMMANDS = {
     "setup": ("Audit CI costs and host permissions and prepare a PR for repository setup", ""),
     "start": ("Start five to ten independent sessions for continuous discovery, implementation and merging without asking", ""),
@@ -25,7 +23,7 @@ COMMANDS = {
     "answer": ("Answer an outstanding draft PR question", "<number> <answer>"),
     "status": ("Show assignments and worker status", ""),
     "stop": ("Stop this session's PR-Factory workers", ""),
-    "route": ("Opt in to PR-Factory routing in AGENTS.md and CLAUDE.md", ""),
+    "route": ("Opt in to PR-Factory routing in CLAUDE.md", ""),
 }
 CLAUDE = (".claude-plugin/plugin.json", *(f"commands/{k}.md" for k in COMMANDS),
           ".claude-plugin/icon.png", "LICENSE", "README.md", *("skills/pr-factory/" + f for f in SKILL_FILES))
@@ -41,7 +39,7 @@ def encoded(data):
 
 
 def manifest():
-    return json.loads((PLUGIN / "plugin.json").read_text(encoding="utf-8"))
+    return json.loads((PLUGIN / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
 
 
 def command(name, description, arguments):
@@ -56,18 +54,12 @@ def command(name, description, arguments):
 
 def generated():
     data = manifest()
-    identity = {key: data[key] for key in
-                ("name", "version", "description", "author", "homepage",
-                 "repository", "license", "keywords")}
-    interface = data["extensions"]["com.openai"]["interface"]
     name = data["name"]
     claude = dict(name=MARKET, owner=data["author"], description=data["description"], plugins=[
         dict(name=name, source=RELATIVE, description=data["description"],
              category="development", version=data["version"])])
-    codex = dict(name=MARKET, interface=dict(displayName="aganesy"), plugins=[
-        dict(name=name, source=dict(source="local", path=RELATIVE),
-             policy=dict(installation="AVAILABLE", authentication="ON_INSTALL"),
-             category=interface["category"])])
+    # Codex can fall back to the Claude marketplace if its own catalog is missing.
+    codex = dict(name=MARKET, interface=dict(displayName=MARKET), plugins=[])
     license_text = (ROOT / "LICENSE").read_bytes().replace(b"\r\n", b"\n")
     return {
         **{PLUGIN / f"commands/{op}.md": command(op, *info) for op, info in COMMANDS.items()},
@@ -77,8 +69,6 @@ def generated():
         ROOT / ".agents/plugins/marketplace.json": encoded(codex),
         ROOT / "skills.sh.json": encoded({"$schema": "https://skills.sh/schemas/skills.sh.schema.json",
                                           "paths": [RELATIVE + "/skills"]}),
-        PLUGIN / ".claude-plugin/plugin.json": encoded(dict(identity, icon="./.claude-plugin/icon.png")),
-        PLUGIN / ".claude-plugin/icon.png": (PLUGIN / interface["logo"]).read_bytes(),
         PLUGIN / "LICENSE": license_text,
         SKILL / "LICENSE": license_text,
     }
@@ -89,25 +79,16 @@ def check():
     require(data["name"] == SKILL.name == PLUGIN.name, "plugin name mismatch")
     require(re.fullmatch(r"\d+\.\d+\.\d+", data["version"]), "expected x.y.z")
     require(data["license"] == "MIT", "unexpected license")
-    extension = data["extensions"]["com.openai"]
-    require(extension.get("requires_local_executor") is True, "requires local Git and gh")
-    ui = extension["interface"]
-    require(ui.get("privacyPolicyURL") == data["repository"] + "/blob/main/PRIVACY.md"
-            and (ROOT / "PRIVACY.md").is_file(), "missing public privacy notice")
-    for key in ("displayName", "shortDescription"):
-        require(0 < len(ui[key]) <= 30, key)
-    for key in ("logo", "composerIcon"):
-        path = (PLUGIN / ui[key]).resolve()
-        require(path.is_relative_to(PLUGIN) and path.relative_to(PLUGIN).as_posix() in PORTABLE,
-                "missing packaged icon")
-        icon = path.read_bytes()
-        require(icon.startswith(b"\x89PNG\r\n\x1a\n") and len(icon) < 2_000_000, "invalid PNG")
-        w, h = struct.unpack(">II", icon[16:24])
-        require(512 <= w == h <= 2048, "invalid icon size")
+    require((ROOT / "PRIVACY.md").is_file(), "missing public privacy notice")
+    require(data["icon"] == "./.claude-plugin/icon.png", "unexpected icon path")
+    icon = (PLUGIN / data["icon"]).read_bytes()
+    require(icon.startswith(b"\x89PNG\r\n\x1a\n") and len(icon) < 2_000_000, "invalid PNG")
+    w, h = struct.unpack(">II", icon[16:24])
+    require(512 <= w == h <= 2048, "invalid icon size")
     for p, content in generated().items():
-        require(p.is_file() and (p.read_bytes() if p.suffix == ".png" else p.read_bytes().replace(b"\r\n", b"\n")) == content,
+        require(p.is_file() and p.read_bytes().replace(b"\r\n", b"\n") == content,
                 f"out of sync: {p.relative_to(ROOT)} (run tools/package.py --sync)")
-    expected = set(PORTABLE + CLAUDE)
+    expected = set(CLAUDE)
     for rel in expected:
         path = PLUGIN / rel
         require(path.is_file() and path.resolve() == path, f"missing or linked: {rel}")
@@ -128,8 +109,7 @@ def build(destination):
     version = check()
     destination.mkdir(parents=True, exist_ok=True)
     result = []
-    for host, root, files in (("portable", PLUGIN, PORTABLE), ("claude", PLUGIN, CLAUDE),
-                              ("skill", SKILL, SKILL_FILES)):
+    for host, root, files in (("claude", PLUGIN, CLAUDE), ("skill", SKILL, SKILL_FILES)):
         target = destination / f"pr-factory-{host}-{version}.zip"
         with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             for rel in sorted(files):

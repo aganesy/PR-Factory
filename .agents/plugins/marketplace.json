@@ -3,18 +3,5 @@
   "interface": {
     "displayName": "aganesy"
   },
-  "plugins": [
-    {
-      "name": "pr-factory",
-      "source": {
-        "source": "local",
-        "path": "./plugins/pr-factory"
-      },
-      "policy": {
-        "installation": "AVAILABLE",
-        "authentication": "ON_INSTALL"
-      },
-      "category": "Developer Tools"
-    }
-  ]
+  "plugins": []
 }

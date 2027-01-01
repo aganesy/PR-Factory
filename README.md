@@ -2,7 +2,9 @@
 
 **A development architecture for solo developers aiming to merge 100 small pull requests a day.**
 
-Start with an empty backlog. Five independent AI sessions, or up to ten on request, look for improvements across the repository, open focused Drafts, implement them in parallel and fix problems in follow-up PRs. This repository distributes the architecture as a skill that Claude Code and Codex can run.
+Start with an empty backlog. Five independent AI sessions, or up to ten on request, look for improvements across the repository, open focused Drafts, implement them in parallel and fix problems in follow-up PRs. This repository distributes the architecture as a Claude Code skill.
+
+> Codex distribution is suspended because PR-Factory did not operate reliably in Codex. Existing installations remain on disk. Stop any active workers before removing a previous installation.
 
 [Install](#installation) · [Principles](#principles) · [Workflow](#from-request-to-release) · [Architecture](#runtime-architecture) · [CI/CD](#cicd) · [Monitoring](#post-merge-monitoring) · [License](#license)
 
@@ -10,7 +12,7 @@ Start with an empty backlog. Five independent AI sessions, or up to ten on reque
 
 ## Installation
 
-Choose one installation method per host to avoid duplicate skills. You need Python 3.10+, Git and GitHub CLI. Local sessions use a stored login (`gh auth login`). [Claude Code cloud sessions](#claude-code-in-the-cloud) use the connected session. Use one account with access to branches, labels, PRs and Actions in the target GitHub.com repository. The `origin` fetch and push destinations must match.
+Choose one installation method to avoid duplicate skills. You need Python 3.10+, Git and GitHub CLI. Local sessions use a stored login (`gh auth login`). [Claude Code cloud sessions](#claude-code-in-the-cloud) use the connected session. Use one account with access to branches, labels, PRs and Actions in the target GitHub.com repository. The `origin` fetch and push destinations must match.
 
 ### Claude Code
 
@@ -32,22 +34,12 @@ If you prefer to commit the skill and all seven `/pr-factory:…` commands, use 
 - Use the normal operations below. Cloud workers read dependencies through REST and request Draft/Ready changes through the Claude cloud proxy's `ccr` routes. These routes are specific to that host. Because the proxy refuses Git writes through REST, new Draft branches, claims and handoffs go through a normal `git push` without force. They require no extra Actions job. If unavailable, check the actual PR state and resume locally with a stored login. Avoid replaying a write that may have succeeded.
 - For diagnosis, ask for a read-only `setup` audit. An offline inventory (`PF setup --offline` in the [helper notation](plugins/pr-factory/skills/pr-factory/references/operations.md)) examines committed files at the local HEAD without contacting GitHub. It cannot verify credentials, permissions, labels or launch readiness.
 
-### Codex
-
-Run these commands in your terminal, then open a new conversation in the target repository.
-
-```bash
-codex plugin marketplace add aganesy/PR-Factory
-codex plugin add pr-factory@aganesy
-codex plugin list --marketplace aganesy
-```
-
 ### Standalone skill
 
-Run the Skills CLI from your target checkout to copy the [skill](plugins/pr-factory/skills/pr-factory/SKILL.md) into both hosts.
+Run the Skills CLI from your target checkout to copy the [skill](plugins/pr-factory/skills/pr-factory/SKILL.md) into Claude Code.
 
 ```bash
-npx skills add aganesy/PR-Factory --skill pr-factory --agent claude-code codex --copy
+npx skills add aganesy/PR-Factory --skill pr-factory --agent claude-code --copy
 ```
 
 Alternatively, use the [direct Python installer](docs/distribution.md#direct-installation).
@@ -56,19 +48,19 @@ Alternatively, use the [direct Python installer](docs/distribution.md#direct-ins
 
 Start at the root of your target clone. PR-Factory detects the repository from `origin` and pins it for the run. Run setup, merge any necessary setup PR under your existing rules and verify the result before launching workers.
 
-| Operation | Claude Code plugin | Codex plugin |
-| --- | --- | --- |
-| Audit CI/CD and prepare a setup PR | `/pr-factory:setup` | `$pr-factory:pr-factory setup` |
-| Start continuous discovery and implementation | `/pr-factory:start` | `$pr-factory:pr-factory start` |
-| Add a request in the launcher or another session | `/pr-factory:request Restore unsent drafts` | `$pr-factory:pr-factory request Restore unsent drafts` |
-| Answer a question left open during intake | `/pr-factory:answer 42 Same tab only` | `$pr-factory:pr-factory answer 42 Same tab only` |
-| Check progress | `/pr-factory:status` | `$pr-factory:pr-factory status` |
-| Stop from the launcher | `/pr-factory:stop` | `$pr-factory:pr-factory stop` |
-| Opt in to routing ordinary requests | `/pr-factory:route` | `$pr-factory:pr-factory route` |
+| Operation | Claude Code plugin |
+| --- | --- |
+| Audit CI/CD and prepare a setup PR | `/pr-factory:setup` |
+| Start continuous discovery and implementation | `/pr-factory:start` |
+| Add a request in the launcher or another session | `/pr-factory:request Restore unsent drafts` |
+| Answer a question left open during intake | `/pr-factory:answer 42 Same tab only` |
+| Check progress | `/pr-factory:status` |
+| Stop from the launcher | `/pr-factory:stop` |
+| Opt in to routing ordinary requests | `/pr-factory:route` |
 
-In Codex, use `$` to select the installed skill. For a standalone installation, use `/pr-factory request ...` in Claude Code or `$pr-factory request ...` in Codex.
+For a standalone installation, use `/pr-factory request ...` in Claude Code.
 
-Installing the plugin leaves project instructions unchanged. Use `request` to invoke intake explicitly. The optional `route` operation previews the target paths and appends an intake block to `AGENTS.md` and `CLAUDE.md`. Setup cannot publish changes to either file.
+Installing the plugin leaves project instructions unchanged. Use `request` to invoke intake explicitly. The optional `route` operation previews the target paths and appends an intake block to `CLAUDE.md`. Setup cannot publish changes to this file.
 
 **Start needs no task, argument or existing PR, and the run asks for nothing.** It authorizes repository-wide investigation and ongoing Draft creation, implementation, review and merging until you stop it. Workers take the option they recommend, record it on the PR and continue. `request` is your only point of intervention. Use `stop` in the launcher to end the run. Continuous analysis consumes subscription quota even when there are no incoming requests.
 
@@ -79,7 +71,6 @@ Keep one launcher open per repository. It starts five fresh conversations, or up
 | Host | Separate cloud workspaces | Separate local processes |
 | --- | --- | --- |
 | Claude Code | [Project threads](https://code.claude.com/docs/en/claude-projects) or [`claude --cloud`](https://code.claude.com/docs/en/claude-code-on-the-web) once per slot | [`claude --bg`](https://code.claude.com/docs/en/cli-reference) in a dedicated worktree |
-| Codex | [Cloud tasks](https://learn.chatgpt.com/docs/environments/cloud-environments) through independent host threads or experimental `codex cloud exec` with a verified environment | [`codex exec --json`](https://learn.chatgpt.com/docs/non-interactive-mode) in a separate background terminal and worktree per slot |
 
 The launcher prefers an approved cloud workspace per worker. A cloud chat may lack permission to create other sessions. Check independent thread support or the official CLI before starting. Cloud workers need the same trusted skill installation, operator account and target access, including Git pushes and PR writes. Local processes share CPU, memory and storage. For compute isolation, use separate cloud workspaces or provisioned machines. No host promises dedicated cores.
 
@@ -301,7 +292,7 @@ Track merge count, critical path pass rate, oldest unresolved critical work, tim
 
 ## Releasing PR-Factory
 
-The [release workflow](.github/workflows/release.yml) runs the full suite and two 20-round simulations with five workers each when the version increases or a maintainer dispatches an unpublished version from `main`. Success publishes three ZIPs with SHA-256 checksums to [GitHub Releases](https://github.com/aganesy/PR-Factory/releases) and advances `stable`. See [distribution](docs/distribution.md) and [privacy](PRIVACY.md).
+The [release workflow](.github/workflows/release.yml) runs the full suite and two 20-round simulations with five workers each when the version increases or a maintainer dispatches an unpublished version from `main`. Success publishes the Claude Code plugin and standalone skill ZIPs with SHA-256 checksums to [GitHub Releases](https://github.com/aganesy/PR-Factory/releases) and advances `stable`. See [distribution](docs/distribution.md) and [privacy](PRIVACY.md).
 
 ## Validation and limits
 
